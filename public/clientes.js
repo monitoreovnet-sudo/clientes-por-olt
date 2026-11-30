@@ -966,7 +966,7 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     let desde = 0, vistas = 0, cambios = 0;
     try {
       for (let guard = 0; guard < 5000; guard++) {
-        const r = await apiSend("/clientes/clientes-olt/actualizar", "POST", { desde });
+        const r = await apiSend("/clientes/clientes-olt/actualizar", "POST", { desde, solo_estado: true });
         vistas += r.procesadas; cambios += r.actualizadas;
         msg(`Actualizando… ${num(vistas)} clientes revisados, ${num(cambios)} con cambios`, true);
         if (r.siguiente === null) break;

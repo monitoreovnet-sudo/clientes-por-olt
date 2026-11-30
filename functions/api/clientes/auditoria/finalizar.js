@@ -18,5 +18,6 @@ export async function onRequestPost({ request, env }) {
     return badRequest(`Llegaron ${n} de ${esperadas} ONUs. La auditoría se descartó; intenta de nuevo.`);
   }
   await env.DB.prepare("UPDATE auditorias SET total_onus = ? WHERE id = ?").bind(n, aud.id).run();
+  try { await caches.default.delete(new Request("https://cache.internal/clientes-olt-opciones")); } catch (e) {}
   return json({ ok: true, auditoria: { id: aud.id, olt: aud.olt_nombre, tarjeta: aud.tarjeta, puerto: aud.puerto, fecha_local: aud.fecha_auditoria_local }, resumen: await resumenAuditoria(env.DB, aud.id) });
 }

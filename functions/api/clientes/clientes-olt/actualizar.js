@@ -35,11 +35,14 @@ export async function onRequestPost({ request, env }) {
   const grafana = new Map();
   if (lec.length) { const rs = await db.batch(lec.map((x) => x[1])); leidas += lecturas(rs); rs.forEach((r, i) => r.results.forEach((g) => grafana.set(lec[i][0] + "|" + g.cuenta, g))); }
   const stmts = [];
+  const soloEstado = b.solo_estado === true;
   for (const f of lista) {
     const t = tablas.get(f.sucursal);
     if (!t || !f.cuenta) continue;                       // la sucursal aún no está en su tabla nueva: se deja como está
     const g = grafana.get(t + "|" + f.cuenta);
-    const nuevo = g ? Object.fromEntries(CAMPOS.map(([c, gc]) => [c, c === "estado_geo" ? (g[gc] || "") : (g[gc] ?? null)])) : { estado_contrato: FUERA };
+    const nuevo = g
+      ? (soloEstado ? { estado_contrato: g.estado_contrato ?? null } : Object.fromEntries(CAMPOS.map(([c, gc]) => [c, c === "estado_geo" ? (g[gc] || "") : (g[gc] ?? null)])))
+      : { estado_contrato: FUERA };
     const cambios = Object.entries(nuevo).filter(([c, v]) => (f[c] ?? null) !== (v ?? null));
     if (!cambios.length) continue;
     stmts.push(db.prepare(`UPDATE clientes_olt SET ${cambios.map(([c]) => c + " = ?").join(", ")} WHERE rowid = ?`).bind(...cambios.map(([, v]) => v), f.rid));
@@ -48,5 +51,9 @@ export async function onRequestPost({ request, env }) {
   for (const p of trozos(stmts, 90)) esc += escrituras(await db.batch(p));
   await registrarUso(db, "mapa", esc);
   await registrarUso(db, "lect_mapa", leidas);
-  return json({ procesadas: lista.length, actualizadas: stmts.length, siguiente: lista.length === TANDA ? lista[lista.length - 1].rid : null });
+  const siguiente = lista.length === TANDA ? lista[lista.length - 1].rid : null;
+  if (siguiente === null) {
+    try { await caches.default.delete(new Request("https://cache.internal/clientes-olt-opciones")); } catch (e) {}
+  }
+  return json({ procesadas: lista.length, actualizadas: stmts.length, siguiente });
 }

@@ -1,8 +1,8 @@
 import { json, badRequest, requireRole } from "../../../_lib/helpers.js";
-import { ROLES_CLIENTES, normSerial } from "../../../_lib/clientes.js";
+import { ROLES_CLIENTES, normSerial, normCedula } from "../../../_lib/clientes.js";
 import { claves, buscarClientes, cruzarUna, clasificar, normFechaCambio, basesDesactualizadas } from "../../../_lib/cruce.js";
 import { contextoSucursales } from "../../../_lib/sucursal.js";
-import { registrarUso, escrituras, lecturasHoy, LECT_SUAVE, revisarCupo } from "../../../_lib/uso-d1.js";
+import { registrarUso, escrituras, lecturas, lecturasHoy, LECT_SUAVE, revisarCupo } from "../../../_lib/uso-d1.js";
 import { registrarMapa } from "../../../_lib/mapa-clientes.js";
 
 const MAX_LOTE = 100;
@@ -27,14 +27,60 @@ export async function onRequestPost({ request, env }) {
   const aud = await env.DB.prepare("SELECT * FROM auditorias WHERE id = ?").bind(Number(b.auditoria_id)).first();
   if (!aud) return badRequest("La auditoría no existe.");
 
-  const { mapa, alguna } = await basesDesactualizadas(env.DB, aud);
-  const lista = onus.map(claves);
-  const leidasHoy = await lecturasHoy(env.DB);
-  const mapas = await buscarClientes(env.DB, lista, { barrido: leidasHoy < LECT_SUAVE, sucursales: await contextoSucursales(env.DB), olts: onus.map((o) => t(o.olt, 80) || aud.olt_nombre) });
-  const cruces = lista.map((k) => {
-    const { cliente: c, metodo } = cruzarUna(k, mapas);
-    return { c, metodo, desact: c ? (mapa.get(c.carga_id) ? 1 : 0) : (alguna ? 1 : 0) };
+  // 1) Buscar primero en clientes_olt (clave = sn_norm, PRIMARY KEY: ~1 lectura por ONU)
+  const sns = [...new Set(onus.map((o) => normSerial(o.sn)).filter(Boolean))];
+  const yaCruzados = new Map();
+  let leidasTotal = 0;
+  if (sns.length) {
+    const st = [];
+    for (let i = 0; i < sns.length; i += 90) {
+      const p = sns.slice(i, i + 90);
+      st.push(env.DB.prepare(
+        `SELECT clave, cuenta, sucursal, nombre, telefono_casa, telefono_oficina, cedula, sector, estado_contrato, correo, direccion, municipio, parroquia, estado_geo
+           FROM clientes_olt WHERE clave IN (${p.map(() => "?").join(",")})`
+      ).bind(...p));
+    }
+    const rs = await env.DB.batch(st);
+    leidasTotal += lecturas(rs);
+    rs.forEach((r) => r.results.forEach((x) => yaCruzados.set(x.clave, x)));
+  }
+
+  // 2) Solo las ONUs nuevas (que NO están en clientes_olt) se buscan en cb_<sucursal>
+  const pendientesIdx = [];
+  onus.forEach((o, i) => {
+    const sn = normSerial(o.sn);
+    if (!sn || !yaCruzados.has(sn)) pendientesIdx.push(i);
   });
+
+  let mapas = { lecturas: 0, sin_barrido: false };
+  const cruces = new Array(onus.length);
+
+  if (pendientesIdx.length) {
+    const { mapa, alguna } = await basesDesactualizadas(env.DB, aud);
+    const listaPend = pendientesIdx.map((i) => claves(onus[i]));
+    const leidasHoy = await lecturasHoy(env.DB);
+    mapas = await buscarClientes(env.DB, listaPend, {
+      barrido: leidasHoy < LECT_SUAVE,
+      sucursales: await contextoSucursales(env.DB),
+      olts: pendientesIdx.map((i) => t(onus[i].olt, 80) || aud.olt_nombre),
+    });
+    leidasTotal += mapas.lecturas || 0;
+    pendientesIdx.forEach((origIdx, j) => {
+      const { cliente: c, metodo } = cruzarUna(listaPend[j], mapas);
+      cruces[origIdx] = { c, metodo, desact: c ? (mapa.get(c.carga_id) ? 1 : 0) : (alguna ? 1 : 0) };
+    });
+  }
+
+  onus.forEach((o, i) => {
+    if (cruces[i]) return;
+    const c = yaCruzados.get(normSerial(o.sn));
+    cruces[i] = {
+      c: { ...c, carga_id: null, cedula_norm: c.cedula ? normCedula(c.cedula) : null },
+      metodo: "serial",
+      desact: 0,
+    };
+  });
+
   const stmts = onus.map((o, i) => {
     const { c, metodo, desact } = cruces[i];
     return env.DB.prepare(SQL_INSERT_ONU).bind(
@@ -46,13 +92,12 @@ export async function onRequestPost({ request, env }) {
       c ? c.estado_contrato : null, c ? c.sucursal : null, c ? c.telefono_casa || null : null, c ? c.telefono_oficina || null : null, c ? c.cedula || null : null);
   });
   const esc1 = escrituras(await env.DB.batch(stmts));
-  // Mapa de clientes por OLT/tarjeta/puerto: toda ONU que cruzó con Grafana, esté o no en falla
   const mp = await registrarMapa(env.DB, onus.map((o, i) => ({
     sn_norm: normSerial(o.sn) || null, cliente: cruces[i].c, olt: (t(o.olt, 80) || aud.olt_nombre).toUpperCase(), tarjeta: ent(o.board), puerto: ent(o.port),
     onu_num: t(o.onu, 20), status: t(o.status, 30), visto: aud.fecha_auditoria_local,
     ubicacion: [t(o.zone, 100), t(o.address, 200)].filter(Boolean).join(" — ") || null })));
   await registrarUso(env.DB, "auditoria", esc1);
-  await registrarUso(env.DB, "lect_auditoria", mapas.lecturas);
+  await registrarUso(env.DB, "lect_auditoria", leidasTotal);
   await registrarUso(env.DB, "mapa", mp.escrituras);
-  return json({ guardadas: stmts.length, solo_serial: !!mapas.sin_barrido, lecturas: mapas.lecturas || 0 });
+  return json({ guardadas: stmts.length, solo_serial: !!mapas.sin_barrido, lecturas: leidasTotal });
 }

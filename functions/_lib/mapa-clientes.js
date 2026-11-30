@@ -40,10 +40,11 @@ export async function registrarMapa(db, items) {
       const mismoLugar = p.olt === olt && p.tarjeta === tar && p.puerto === pue && p.cuenta === c.cuenta;
       if (vieja) continue;
       if (mismoLugar) {
-        // Solo cambia el estado de la ONU (o falta completar los datos nuevos): una escritura
+        // Solo cambia el estado de la ONU o la fecha de última consulta (o falta completar datos): una escritura
         const cambioEstado = (it.status || null) !== (p.estado_onu || null);
+        const nuevaFecha = it.visto && (!p.visto || String(it.visto) > String(p.visto));
         const faltaDatos = p.estado_geo === null && c.estado_geo;
-        if (!cambioEstado && !faltaDatos) continue;
+        if (!cambioEstado && !nuevaFecha && !faltaDatos) continue;
         if (faltaDatos) { actualizados++; stmts.push(db.prepare(SQL_REEMPLAZAR).bind(...fila(clave, it, c, olt, tar, pue, ubic))); continue; }
         actualizados++; stmts.push(db.prepare(SQL_ESTADO).bind(it.status || null, it.visto || null, ubic, clave)); continue;
       }
