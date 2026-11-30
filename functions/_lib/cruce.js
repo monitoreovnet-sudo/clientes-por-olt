@@ -1,11 +1,12 @@
-// Cruce SmartOLT -> cliente (Grafana). Cascada, se detiene en la primera coincidencia:
-//   1) SN = Serial ONU   2) Contact = Número de Cuenta   3) cuenta dentro de Name
-//   4) cédula dentro de Name   5) nombre normalizado exacto Y ÚNICO.
-// Nada de coincidencias aproximadas: lo que no cruce queda "sin cruzar" para revisión manual.
-import { normSerial, normNombre } from "./clientes.js";
+// Cruce SmartOLT -> cliente (Grafana). Solo valores iguales, en este orden (se detiene en la primera coincidencia):
+//   1) SN de SmartOLT (= ONU external ID) = Serial ONU de Grafana
+//   2) Contact de SmartOLT = Número de Cuenta de Grafana
+// Nada de coincidencias aproximadas ni por nombre/cédula: lo que no cruce queda "sin cruzar" para revisión manual.
+import { normSerial } from "./clientes.js";
 
 const sinCeros = (s) => String(s).replace(/^0+(?=\d)/, "");
-export const METODOS = ["serial", "contact", "cuenta_en_name", "cedula_en_name", "nombre"];
+// El cruce usa SOLO estos dos métodos (valores iguales): serial de la ONU = SN de SmartOLT, y Contact de SmartOLT = Número de cuenta de Grafana.
+export const METODOS = ["serial", "contact"];
 
 // "16/10/2026 15:33" o "2026-04-20 00:14:26.000000" -> "AAAA-MM-DDTHH:MM:SS" (null si no se reconoce)
 export function normFechaCambio(v) {
@@ -31,15 +32,7 @@ export function claves(onu) {
   const snNorm = normSerial(onu.sn) || null;
   const contact = String(onu.contact ?? "").trim();
   const contactC = /^\d+$/.test(contact) ? [...new Set([contact, sinCeros(contact)])] : [];
-  const name = String(onu.name ?? "");
-  const mc = /^\s*\(?\s*(\d{3,})\s*\)?(?!\d)/.exec(name);
-  const cuentaName = mc ? [...new Set([mc[1], sinCeros(mc[1])])] : [];
-  const md = /(?:^|\s)-\s*(\d{5,10})\b/.exec(name);
-  const ced = md ? md[1].padStart(9, "0") : null;
-  const cedulas = ced && ced.length === 9 ? ["V", "E"].map((l) => l + ced) : [];
-  const nombre = normNombre(name);
-  const nombreC = nombre.split(" ").filter(Boolean).length >= 2 ? nombre : null;
-  return { snNorm, contactC, cuentaName, cedulas, nombreC };
+  return { snNorm, contactC };
 }
 
 const chunks = (arr, n) => { const r = []; for (let i = 0; i < arr.length; i += n) r.push(arr.slice(i, i + n)); return r; };
@@ -110,9 +103,7 @@ export async function buscarClientes(db, lista, opts = {}) {
     }
   };
   for (const [k, i] of sinSerial) {
-    [...k.contactC, ...k.cuentaName].forEach((c) => add("cuenta", c, k, dondeDe[i]));
-    k.cedulas.forEach((c) => add("cedula_norm", c, k, dondeDe[i]));
-    if (k.nombreC) add("nombre_norm", k.nombreC, k, dondeDe[i]);
+    k.contactC.forEach((c) => add("cuenta", c, k, dondeDe[i]));
   }
   const st2 = [], tipo2 = [];
   for (const [t, cols] of porTabla) {
@@ -177,17 +168,6 @@ export function cruzarUna(k, mapas) {
   let f = k.snNorm ? unico(mapas.serial_norm.get(k.snNorm), true) : null;
   if (f) return { cliente: f, metodo: "serial" };
   for (const c of k.contactC) { f = unico(vale(k, "cuenta", mapas.cuenta.get(c))); if (f) return { cliente: f, metodo: "contact" }; }
-  for (const c of k.cuentaName) { f = unico(vale(k, "cuenta", mapas.cuenta.get(c))); if (f) return { cliente: f, metodo: "cuenta_en_name" }; }
-  if (k.cedulas.length) {
-    const encontrados = k.cedulas.flatMap((c) => vale(k, "cedula_norm", mapas.cedula_norm.get(c)));
-    f = unico(encontrados);
-    if (f) return { cliente: f, metodo: "cedula_en_name" };
-  }
-  if (k.nombreC) {
-    const cands = vale(k, "nombre_norm", mapas.nombre_norm.get(k.nombreC));
-    // nombre exacto y ÚNICO en toda la base (no se desempata por contrato activo)
-    if (cands.length === 1) return { cliente: cands[0], metodo: "nombre" };
-  }
   return { cliente: null, metodo: null };
 }
 
