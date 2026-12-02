@@ -61,35 +61,57 @@ function exportarCSVGenerico(filasObjetos, nombreArchivo) {
 }
 
 
-// Selección múltiple en los filtros de "Clientes por OLT"
+// Selección múltiple en los filtros de "Clientes por OLT" y "Reporte General"
 const CL_MS = [];   // clientes.js agrega aquí los ids de sus filtros
+const CL_MS_BUSCAR = [];   // filtros que llevan cuadro de búsqueda dentro del desplegable
 function llenarSelectSimple(id, opciones, placeholder) {
   const el = document.getElementById(id);
-  el.innerHTML = `<option value="">${placeholder}</option>` + opciones.map((o) => `<option value="${o.value}">${o.label}</option>`).join("");
+  el.innerHTML = `<option value="">${placeholder}</option>` + opciones.map((o) => `<option value="${o.value}">${escHtml(o.label)}</option>`).join("");
   if (CL_MS.includes(id)) clMsRefrescar(id);
 }
 
-
 const clSel = {};   // id del filtro -> Set de valores marcados (texto)
 const clVals = (id) => [...(clSel[id] || [])];
+function clAplicarFiltroTextoMs(cont) {
+  const inp = cont.querySelector(".ms-buscar input");
+  if (!inp) return;
+  const q = inp.value.trim().toLowerCase();
+  cont.querySelectorAll(".ms-op").forEach((lbl) => {
+    lbl.style.display = !q || lbl.textContent.toLowerCase().includes(q) ? "" : "none";
+  });
+}
 function clMsRefrescar(id) {
   const nativo = document.getElementById(id);
   if (!nativo) return;
   if (!clSel[id]) clSel[id] = new Set();
+  const conBuscar = CL_MS_BUSCAR.includes(id);
   let cont = document.getElementById(`${id}_ms`);
   if (!cont) {
     nativo.classList.add("ms-nativo"); nativo.tabIndex = -1;
     cont = document.createElement("div"); cont.className = "ms"; cont.id = `${id}_ms`;
     cont.innerHTML = `<button type="button" class="ms-btn" aria-haspopup="listbox"><span class="ms-txt"></span></button>` +
-      `<div class="ms-panel hidden"><div class="ms-lista"></div><div class="ms-pie"><button type="button" class="ms-limpiar">Quitar selección</button></div></div>`;
+      `<div class="ms-panel hidden">${conBuscar ? `<div class="ms-buscar"><input type="search" placeholder="Buscar..." autocomplete="off" /></div>` : ""}<div class="ms-lista"></div><div class="ms-pie"><button type="button" class="ms-limpiar">Quitar selección</button></div></div>`;
     nativo.insertAdjacentElement("afterend", cont);
     const panel = cont.querySelector(".ms-panel");
+    const busq = cont.querySelector(".ms-buscar input");
     cont.querySelector(".ms-btn").addEventListener("click", () => {
       const abrir = panel.classList.contains("hidden");
       document.querySelectorAll(".ms-panel").forEach((x) => x.classList.add("hidden"));
-      if (abrir) panel.classList.remove("hidden");
+      if (abrir) {
+        panel.classList.remove("hidden");
+        if (busq) busq.focus();
+      }
     });
-    cont.querySelector(".ms-limpiar").addEventListener("click", () => { clSel[id].clear(); clMsRefrescar(id); nativo.dispatchEvent(new Event("change")); });
+    if (busq) {
+      busq.addEventListener("click", (e) => e.stopPropagation());
+      busq.addEventListener("input", () => clAplicarFiltroTextoMs(cont));
+    }
+    cont.querySelector(".ms-limpiar").addEventListener("click", () => {
+      clSel[id].clear();
+      if (busq) busq.value = "";
+      clMsRefrescar(id);
+      nativo.dispatchEvent(new Event("change"));
+    });
     cont.querySelector(".ms-lista").addEventListener("change", (e) => {
       const cb = e.target.closest("input[type=checkbox]"); if (!cb) return;
       if (cb.checked) clSel[id].add(cb.value); else clSel[id].delete(cb.value);
@@ -99,12 +121,13 @@ function clMsRefrescar(id) {
   const placeholder = nativo.options[0] ? nativo.options[0].textContent : "Todos";
   const ops = [...nativo.options].slice(1).map((o) => [o.value, o.textContent]);
   const validos = new Set(ops.map(([v]) => v));
-  [...clSel[id]].forEach((v) => { if (!validos.has(v)) clSel[id].delete(v); });   // lo marcado que ya no existe se quita
+  [...clSel[id]].forEach((v) => { if (!validos.has(v)) clSel[id].delete(v); });
   const set = clSel[id], lista = cont.querySelector(".ms-lista"), scroll = lista.scrollTop;
   lista.innerHTML = ops.length
     ? ops.map(([v, l]) => `<label class="ms-op"><input type="checkbox" value="${escHtml(v)}" ${set.has(v) ? "checked" : ""} /><span>${escHtml(l)}</span></label>`).join("")
     : `<div class="ms-vacio">Sin opciones</div>`;
   lista.scrollTop = scroll;
+  clAplicarFiltroTextoMs(cont);
   const etiquetas = ops.filter(([v]) => set.has(v)).map(([, l]) => l);
   cont.querySelector(".ms-txt").textContent = !set.size ? placeholder : etiquetas.length === 1 ? etiquetas[0] : `${set.size} seleccionados`;
   cont.querySelector(".ms-btn").classList.toggle("ms-activo", set.size > 0);

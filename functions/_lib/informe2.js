@@ -6,7 +6,17 @@ import { TABLA_OK } from "./sucursal.js";
 
 const MAX_CLIENTES = 20000;
 const trozos = (a, n) => { const r = []; for (let i = 0; i < a.length; i += n) r.push(a.slice(i, i + n)); return r; };
-
+function filtroTicketSQL(tickets) {
+  const lista = Array.isArray(tickets) ? tickets.filter(Boolean) : [];
+  if (!lista.length) return { sql: "", params: [] };
+  const sin = lista.includes("__SIN_TICKET__");
+  const nums = lista.filter((t) => t !== "__SIN_TICKET__");
+  if (sin && nums.length) {
+    return { sql: "(ticket IS NULL OR ticket = '' OR ticket IN (SELECT value FROM json_each(?)))", params: [JSON.stringify(nums)] };
+  }
+  if (sin) return { sql: "(ticket IS NULL OR ticket = '')", params: [] };
+  return { sql: "ticket IN (SELECT value FROM json_each(?))", params: [JSON.stringify(nums)] };
+}
 // Catálogo de OLTs con su oficina, indexado por código canónico (CRC y CRP son la misma OLT)
 async function catalogo(db) {
   const eq = await mapaEquivalencias(db);
@@ -19,41 +29,46 @@ async function catalogo(db) {
 const claveOlt = (nombre, cat) => { const c = canon(nombre, cat.eq); return c || String(nombre || "").trim().toUpperCase(); };
 const infoOlt = (nombre, cat) => cat.porCanon.get(claveOlt(nombre, cat)) || { codigo: String(nombre || "").trim().toUpperCase(), canon: claveOlt(nombre, cat), oficina_id: null, oficina: null };
 
-// Clientes conocidos por OLT (nombre tal como viene de SmartOLT) -> cantidad. Sale del contador olt_conteo (no recorre la tabla de clientes).
-async function conteoPorOlt(db) {
-  return (await db.prepare("SELECT olt, n FROM olt_conteo WHERE n > 0").all()).results;
+// Clientes conocidos por OLT (nombre tal como viene de SmartOLT) -> cantidad.
+async function conteoPorOlt(db, tickets = []) {
+  const ft = filtroTicketSQL(tickets);
+  if (!ft.sql) return (await db.prepare("SELECT olt, n FROM olt_conteo WHERE n > 0").all()).results;
+  return (await db.prepare(`SELECT olt, COUNT(*) AS n FROM clientes_olt WHERE ${ft.sql} GROUP BY olt`).bind(...ft.params).all()).results;
 }
 
-export async function nivelOficinas(db) {
+export async function nivelOficinas(db, tickets = []) {
   const cat = await catalogo(db);
   const porOficina = new Map();   // id|"sin" -> { id, nombre, olts:Set, clientes }
   const tomar = (id, nombre) => { const k = id ?? "sin"; if (!porOficina.has(k)) porOficina.set(k, { oficina_id: k, oficina: nombre || "Sin oficina asignada", olts: new Set(), olts_con_clientes: new Set(), clientes: 0 }); return porOficina.get(k); };
   for (const o of cat.porCanon.values()) { if (o.oficina_id) tomar(o.oficina_id, o.oficina).olts.add(o.canon); }
-  for (const r of await conteoPorOlt(db)) {
+  for (const r of await conteoPorOlt(db, tickets)) {
     const i = infoOlt(r.olt, cat); const of = tomar(i.oficina_id, i.oficina);
     of.olts.add(i.canon); of.olts_con_clientes.add(i.canon); of.clientes += r.n;
   }
-  const lista = [...porOficina.values()].map((o) => ({ oficina_id: o.oficina_id, oficina: o.oficina, olts: o.olts.size, olts_con_clientes: o.olts_con_clientes.size, clientes: o.clientes }))
+  let lista = [...porOficina.values()].map((o) => ({ oficina_id: o.oficina_id, oficina: o.oficina, olts: o.olts.size, olts_con_clientes: o.olts_con_clientes.size, clientes: o.clientes }))
     .sort((a, b) => (a.oficina_id === "sin") - (b.oficina_id === "sin") || a.oficina.localeCompare(b.oficina));
+  if (tickets && tickets.length) lista = lista.filter((o) => o.clientes > 0);
   return { oficinas: lista };
 }
 
-export async function nivelOlts(db, oficinaId) {
+export async function nivelOlts(db, oficinaId, tickets = []) {
   const cat = await catalogo(db);
   const k = oficinaId === "sin" ? null : Number(oficinaId);
   const olts = new Map();
   for (const o of cat.porCanon.values()) { if ((o.oficina_id ?? null) === k) olts.set(o.canon, { olt: o.codigo, canon: o.canon, clientes: 0 }); }
-  for (const r of await conteoPorOlt(db)) {
+  for (const r of await conteoPorOlt(db, tickets)) {
     const i = infoOlt(r.olt, cat);
     if ((i.oficina_id ?? null) !== k) continue;
     const x = olts.get(i.canon) || { olt: i.codigo, canon: i.canon, clientes: 0 }; x.clientes += r.n; olts.set(i.canon, x);
   }
   const nombre = k === null ? "Sin oficina asignada" : ([...cat.porCanon.values()].find((o) => o.oficina_id === k) || {}).oficina || "";
-  return { oficina_id: oficinaId, oficina: nombre, olts: [...olts.values()].sort((a, b) => a.olt.localeCompare(b.olt)) };
+  let lista = [...olts.values()].sort((a, b) => a.olt.localeCompare(b.olt));
+  if (tickets && tickets.length) lista = lista.filter((o) => o.clientes > 0);
+  return { oficina_id: oficinaId, oficina: nombre, olts: lista };
 }
 
 // Lista de clientes de una o varias OLTs (códigos canónicos). Cada fila = un cliente (su ONU), con su última ubicación conocida.
-export async function nivelClientes(db, canonOlts) {
+export async function nivelClientes(db, canonOlts, tickets = []) {
   const cat = await catalogo(db);
   const nombres = new Set();
   for (const c of canonOlts) {
@@ -61,25 +76,28 @@ export async function nivelClientes(db, canonOlts) {
     const i = cat.porCanon.get(c); if (i) variantes(canon(i.codigo, cat.eq) || c, cat.eq).forEach((v) => nombres.add(v)); nombres.add(c);
   }
   const lista = [...nombres];
-  if (!lista.length) return { clientes: [], truncado: false };
+  if (!lista.length) return { clientes: [], total: 0, truncado: false };
   const ph = lista.map(() => "?").join(",");
+  const ft = filtroTicketSQL(tickets);
 
   const mapa = await db.prepare(
-    `SELECT clave, sn_norm, sucursal, cuenta, olt, tarjeta, puerto, visto, nombre, telefono_casa, telefono_oficina, correo, sector, direccion, municipio, parroquia, estado_contrato
-       FROM clientes_olt WHERE olt IN (${ph})`).bind(...lista).all();
+    `SELECT clave, sn_norm, ticket, sucursal, cuenta, olt, tarjeta, puerto, visto, nombre, telefono_casa, telefono_oficina, correo, sector, direccion, municipio, parroquia, estado_contrato
+       FROM clientes_olt WHERE olt IN (${ph})${ft.sql ? " AND " + ft.sql : ""}`).bind(...lista, ...ft.params).all();
 
   const clientes = new Map();
   for (const r of mapa.results) {
     const k = r.sn_norm || r.cuenta;
-    clientes.set(k, { k, sn: r.sn_norm || "", sucursal: r.sucursal || "", cuenta: r.cuenta, olt: r.olt, tarjeta: r.tarjeta, puerto: r.puerto, fecha: r.visto || "",
+    clientes.set(k, {
+      k, sn: r.sn_norm || "", ticket: r.ticket ? String(r.ticket) : "", sucursal: r.sucursal || "", cuenta: String(r.cuenta ?? ""),
+      olt: r.olt, tarjeta: r.tarjeta, puerto: r.puerto, fecha: r.visto || "",
       nombre: r.nombre, tel_casa: r.telefono_casa || "", tel_oficina: r.telefono_oficina || "", correo: r.correo || "", estado: "", ciudad: r.municipio || "", localidad: r.parroquia || "",
-      sector: r.sector || "", direccion: r.direccion || "", estado_contrato: r.estado_contrato || "" });
+      sector: r.sector || "", direccion: r.direccion || "", estado_contrato: r.estado_contrato || "",
+    });
   }
-  // Datos vigentes de Grafana (estado, ciudad, localidad, correo, teléfonos, dirección): por cuenta en la tabla de su sucursal; por serial en la tabla vieja
   const tablas = new Map();
-  try { (await db.prepare("SELECT sucursal, tabla FROM sucursal_tablas WHERE listo = 1").all()).results.forEach((r) => { if (TABLA_OK.test(r.tabla)) tablas.set(r.sucursal, r.tabla); }); } catch (e) { /* sin migración 047 */ }
+  try { (await db.prepare("SELECT sucursal, tabla FROM sucursal_tablas WHERE listo = 1").all()).results.forEach((r) => { if (TABLA_OK.test(r.tabla)) tablas.set(r.sucursal, r.tabla); }); } catch (e) {}
   const COLS_G = "cuenta, nombre, telefono_casa, telefono_oficina, correo, estado_geo, municipio, parroquia, sector, direccion, estado_contrato, sucursal";
-  const grafana = new Map();     // sn || cuenta -> fila
+  const grafana = new Map();
   const porTabla = new Map(), viejos = [];
   for (const c of clientes.values()) {
     const t = tablas.get(c.sucursal);
@@ -91,19 +109,25 @@ export async function nivelClientes(db, canonOlts) {
     `SELECT clave, ${COLS_G} FROM clientes_base WHERE clave IN (${p.map(() => "?").join(",")})`).bind(...p));
   const porCuentaT = new Map();
   if (lecturas.length) (await db.batch(lecturas.map((x) => x[1]))).forEach((r, i) => r.results.forEach((g) => porCuentaT.set(lecturas[i][0] + "|" + g.cuenta, g)));
-  if (lecV.length) { try { (await db.batch(lecV)).forEach((r) => r.results.forEach((g) => grafana.set(g.clave, g))); } catch (e) { /* tabla vieja ya eliminada */ } }
+  if (lecV.length) { try { (await db.batch(lecV)).forEach((r) => r.results.forEach((g) => grafana.set(g.clave, g))); } catch (e) {} }
 
   const salida = [];
   for (const c of clientes.values()) {
     const tb = tablas.get(c.sucursal);
     const g = (tb && porCuentaT.get(tb + "|" + c.cuenta)) || grafana.get(c.sn);
     if (g) Object.assign(c, {
-      cuenta: g.cuenta || c.cuenta, nombre: g.nombre || c.nombre, tel_casa: g.telefono_casa || c.tel_casa, tel_oficina: g.telefono_oficina || c.tel_oficina, correo: g.correo || c.correo,
+      cuenta: g.cuenta ? String(g.cuenta) : c.cuenta,
+      nombre: g.nombre || c.nombre, tel_casa: g.telefono_casa || c.tel_casa, tel_oficina: g.telefono_oficina || c.tel_oficina, correo: g.correo || c.correo,
       estado: g.estado_geo || c.estado, ciudad: g.municipio || c.ciudad, localidad: g.parroquia || c.localidad, sector: g.sector || c.sector,
-      direccion: g.direccion || c.direccion, estado_contrato: g.estado_contrato || c.estado_contrato });
+      direccion: g.direccion || c.direccion, estado_contrato: g.estado_contrato || c.estado_contrato,
+    });
     const i = infoOlt(c.olt, cat);
     salida.push({
-      nombre: c.nombre || "", cuenta: c.cuenta || "", telefono_casa: c.tel_casa, telefono_oficina: c.tel_oficina, correo: c.correo, estado: c.estado, ciudad: c.ciudad, localidad: c.localidad,
+      ticket: c.ticket ? c.ticket : "-",
+      nombre: c.nombre || "",
+      cuenta: String(c.cuenta ?? ""),
+      sn: c.sn || "",
+      telefono_casa: c.tel_casa, telefono_oficina: c.tel_oficina, correo: c.correo, estado: c.estado, ciudad: c.ciudad, localidad: c.localidad,
       sector: c.sector, direccion: c.direccion, oficina: i.oficina || "", olt: i.codigo, tarjeta: c.tarjeta, puerto: c.puerto, estado_contrato: c.estado_contrato,
       ultima_actualizacion: c.fecha || "",
     });
@@ -113,9 +137,8 @@ export async function nivelClientes(db, canonOlts) {
   return { clientes: truncado ? salida.slice(0, MAX_CLIENTES) : salida, total: salida.length, truncado };
 }
 
-// Códigos canónicos de las OLTs de una oficina (para bajar el Excel de toda la oficina)
-export async function oltsDeOficina(db, oficinaId) {
-  const r = await nivelOlts(db, oficinaId);
+export async function oltsDeOficina(db, oficinaId, tickets = []) {
+  const r = await nivelOlts(db, oficinaId, tickets);
   return r.olts.map((o) => o.canon);
 }
 export { canon as canonOlt, mapaEquivalencias, catalogo, infoOlt, variantes };

@@ -97,6 +97,7 @@
     <h2>Clientes por OLT</h2>
     <p class="hint">Lista de clientes resultante del cruce Grafana × SmartOLT: cada fila es una ONU conocida con los datos de su cliente, su ubicación en la OLT y los dos estatus (contrato en Grafana y ONU en SmartOLT). Se llena al subir archivos de SmartOLT. Contiene datos personales: solo administrador y supervisor.</p>
     <div id="co_filtros" class="filtros-grid">
+      <div class="field"><label>Número de ticket</label><select id="co_ticket"></select></div>
       <div class="field"><label>Sucursal Grafana</label><select id="co_sucursal"></select></div>
       <div class="field"><label>Estado</label><select id="co_estado"></select></div>
       <div class="field"><label>Oficina</label><select id="co_oficina"></select></div>
@@ -113,13 +114,18 @@
       <span class="hint" id="co_conteo"></span>
     </div>
     <div id="co_msg" class="msg"></div>
+    <div id="co_indicadores" class="ml-tiles hidden"></div>
     <div id="co_grid"></div>
   </section>
 
   <section id="tab-informe_general" class="tab-panel full-bleed">
     <h2>Reporte General de Clientes</h2>
     <p class="hint">Clientes que conocemos de cada OLT: los que ya se cruzaron con Grafana al subir archivos de SmartOLT. Entra a una oficina, elige una OLT y verás la lista de sus clientes.</p>
+    <div id="ig_filtros" class="filtros-grid">
+      <div class="field"><label>Número de ticket</label><select id="ig_ticket"></select></div>
+    </div>
     <div id="ig_ruta" class="ig-ruta"></div>
+    <div id="ig_indicadores" class="ml-tiles hidden"></div>
     <div id="ig_msg" class="msg"></div>
     <div id="ig_contenido"></div>
   </section>
@@ -181,6 +187,7 @@
         <div><span>ONUs leídas:</span> <strong id="cli_aud_onus"></strong></div>
         <div><span>Por estado:</span> <strong id="cli_aud_estados"></strong></div>
         <div><span>Hora en el nombre del archivo:</span> <strong id="cli_aud_utc"></strong></div>
+      <div><span>Número de ticket:</span> <strong id="cli_aud_ticket"></strong></div>
       </div>
       <div class="field">
         <label>Fecha y hora de la auditoría (hora de Caracas) — confírmala</label>

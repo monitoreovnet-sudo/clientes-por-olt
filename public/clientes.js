@@ -187,8 +187,36 @@ function cliParsearAuditoria(texto) {
   }
   return res;
 }
+
+// Estructura jerárquica para el modal de orientación (OLT -> Tarjetas -> Puertos)
+function cliResumenEstructuraSmartolt(onus) {
+  const porOlt = new Map();
+  for (const o of onus || []) {
+    const olt = String(o.olt || "").trim().toUpperCase() || "(Sin OLT)";
+    const tar = String(o.board ?? "").trim() || "(Sin tarjeta)";
+    const pue = String(o.port ?? "").trim();
+    if (!porOlt.has(olt)) porOlt.set(olt, { olt, onus: 0, tarjetas: new Map() });
+    const g = porOlt.get(olt);
+    g.onus++;
+    if (!g.tarjetas.has(tar)) g.tarjetas.set(tar, new Set());
+    if (pue !== "") g.tarjetas.get(tar).add(pue);
+  }
+  const ordNat = (a, b) => {
+    const na = /^\d+$/.test(a), nb = /^\d+$/.test(b);
+    if (na && nb) return Number(a) - Number(b);
+    if (na !== nb) return na ? -1 : 1;
+    return a.localeCompare(b);
+  };
+  return [...porOlt.values()].map((g) => ({
+    olt: g.olt,
+    onus: g.onus,
+    tarjetas: [...g.tarjetas.entries()]
+      .sort(([a], [b]) => ordNat(a, b))
+      .map(([tarjeta, puertos]) => ({ tarjeta, puertos: [...puertos].sort(ordNat) })),
+  }));
+}
 // CLI-PURE-END
-if (typeof module !== "undefined") module.exports = { cliNormSerial, cliSerialEsCientifico, cliClave, cliFechaContrato, cliDecodificar, cliPartirLinea, cliParsearBase, cliFechaDeNombre, cliParsearNombreSmartolt, cliParsearAuditoria };
+if (typeof module !== "undefined") module.exports = { cliNormSerial, cliSerialEsCientifico, cliClave, cliFechaContrato, cliDecodificar, cliPartirLinea, cliParsearBase, cliFechaDeNombre, cliParsearNombreSmartolt, cliParsearAuditoria, cliResumenEstructuraSmartolt };
 
 // ---------------- Interfaz (solo navegador) ----------------
 if (typeof document !== "undefined" && document.getElementById("cli_archivo")) {
@@ -475,20 +503,143 @@ if (typeof document !== "undefined" && document.getElementById("cli_archivo")) {
   el("cli_btn_cargar").addEventListener("click", cliCargarGrafana); window.cliCargarGrafana = cliCargarGrafana;
 }
 
+if (typeof window !== "undefined") {
+  window.cliTicketsSesion = window.cliTicketsSesion || new Set();
+}
+function cliExportarExcel(datos, hoja, archivo, camposTexto = ["Nro. de contrato", "Número de ticket", "Serial ONU"]) {
+  const ws = XLSX.utils.json_to_sheet(datos);
+  if (datos.length && ws["!ref"]) {
+    const headers = Object.keys(datos[0]);
+    const idxs = camposTexto.map((h) => headers.indexOf(h)).filter((i) => i >= 0);
+    for (let r = 1; r <= datos.length; r++) {
+      for (const c of idxs) {
+        const addr = XLSX.utils.encode_cell({ r, c });
+        if (ws[addr]) { ws[addr].t = "s"; ws[addr].v = String(ws[addr].v ?? ""); ws[addr].z = "@"; }
+      }
+    }
+  }
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, hoja);
+  XLSX.writeFile(wb, archivo);
+}
+
 // ---------------- Auditoría SmartOLT (UI) ----------------
 if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo")) {
   const LOTE_AUD = 100;
-  let audAnalisis = null, audNombre = "", audMeta = null, audLote = [];   // audLote: varios archivos de SmartOLT a la vez
+  let audAnalisis = null, audNombre = "", audMeta = null, audTicket = null, audLote = [];
   const el = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const fmt = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso || ""); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : (iso || ""); };
   const NOMBRE_METODO = { serial: "serial (SN)", contact: "Contact = cuenta", cuenta_en_name: "cuenta en Name", cedula_en_name: "cédula en Name", nombre: "nombre exacto único" };
 
-  function pintarResumen(r, info, avisos, aso) {
+  function pedirTicketSmartolt({ nombre, onus, indice, total }) {
+    return new Promise((resolve) => {
+      const est = cliResumenEstructuraSmartolt(onus);
+      const bloques = est.map((g) => {
+        const items = g.tarjetas.map((t) => {
+          const p = t.puertos.length ? `Puerto${t.puertos.length === 1 ? "" : "s"} ${t.puertos.join(", ")}` : "Sin puertos";
+          const lbl = t.tarjeta === "(Sin tarjeta)" ? t.tarjeta : `Tarjeta ${t.tarjeta}`;
+          return `<li><strong>${esc(lbl)}:</strong> ${esc(p)}</li>`;
+        }).join("");
+        return `<div class="smo-tkt-olt">OLT: ${esc(g.olt)} <small>(${formatearMiles(g.onus)} ONUs)</small></div>` +
+          `<ul class="smo-tkt-tarjetas">${items}</ul>`;
+      }).join("");
+
+      const ov = document.createElement("div");
+      ov.className = "modal-overlay";
+      ov.innerHTML = `<div class="modal-box smo-tkt-modal" role="dialog" aria-modal="true">
+        ${total > 1 ? `<div class="smo-tkt-paso">Archivo ${indice} de ${total}</div>` : ""}
+        <h3>Asociar carga de Smart OLT</h3>
+        <div class="smo-tkt-archivo">${esc(nombre)}</div>
+        <div class="smo-tkt-resumen">
+          ${est.length > 1 ? `<p class="hint" style="margin:0 0 8px;">Se detectaron varias OLTs en este archivo: el mismo número de ticket aplicará a todo el archivo.</p>` : ""}
+          ${bloques}
+        </div>
+        <p class="smo-tkt-pregunta">¿Deseas vincular esta carga a un número de ticket?</p>
+        <div class="field">
+          <label for="smo_tkt_input">Número de ticket <small>(solo dígitos 0-9)</small></label>
+          <input id="smo_tkt_input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Ej. 123456" />
+        </div>
+        <div id="smo_tkt_msg" class="msg"></div>
+        <div class="modal-botones">
+          <button type="button" class="btn-secondary" id="smo_tkt_omitir">Omitir / Sin ticket</button>
+          <button type="button" class="btn-primary" id="smo_tkt_asociar" disabled>Asociar y continuar</button>
+        </div>
+      </div>`;
+      document.body.appendChild(ov);
+
+      const inp = ov.querySelector("#smo_tkt_input");
+      const msg = ov.querySelector("#smo_tkt_msg");
+      const btnAsoc = ov.querySelector("#smo_tkt_asociar");
+      const btnOmitir = ov.querySelector("#smo_tkt_omitir");
+
+      const aviso = (texto) => { msg.className = "msg error"; msg.textContent = texto; };
+      const limpiarAviso = () => { msg.className = "msg"; msg.textContent = ""; };
+      const sync = () => { btnAsoc.disabled = !/^[0-9]+$/.test(inp.value); };
+
+      inp.addEventListener("beforeinput", (e) => {
+        if (e.data && /\D/.test(e.data)) {
+          e.preventDefault();
+          aviso("Solo se permiten dígitos del 0 al 9.");
+        }
+      });
+      inp.addEventListener("paste", (e) => {
+        e.preventDefault();
+        const raw = (e.clipboardData || window.clipboardData).getData("text") || "";
+        const digitos = raw.replace(/\D+/g, "");
+        if (!digitos) {
+          aviso("El texto pegado no contiene dígitos (0-9).");
+          return;
+        }
+        const s = inp.selectionStart ?? inp.value.length;
+        const fin = inp.selectionEnd ?? inp.value.length;
+        inp.setRangeText(digitos, s, fin, "end");
+        if (digitos !== raw) aviso("Se limpiaron caracteres no numéricos; solo se permiten dígitos (0-9).");
+        else limpiarAviso();
+        sync();
+      });
+      inp.addEventListener("input", () => {
+        const limpio = inp.value.replace(/\D+/g, "");
+        if (limpio !== inp.value) {
+          inp.value = limpio;
+          aviso("Solo se permiten dígitos del 0 al 9.");
+        } else {
+          limpiarAviso();
+        }
+        sync();
+      });
+      inp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          if (/^[0-9]+$/.test(inp.value)) btnAsoc.click();
+          else aviso("Ingresa un número de ticket (solo dígitos) o pulsa «Omitir / Sin ticket».");
+        }
+      });
+
+      const cerrar = (ticket) => {
+        if (ticket && window.cliTicketsSesion) window.cliTicketsSesion.add(ticket);
+        ov.remove();
+        resolve({ ticket });
+      };
+      btnAsoc.addEventListener("click", () => {
+        const v = inp.value;
+        if (!/^[0-9]+$/.test(v)) {
+          aviso("Ingresa un número de ticket válido (solo dígitos 0-9) o pulsa «Omitir / Sin ticket».");
+          inp.focus();
+          return;
+        }
+        cerrar(v);
+      });
+      btnOmitir.addEventListener("click", () => cerrar(null));
+      inp.focus();
+    });
+  }
+
+  function pintarResumen(r, info, avisos) {
     const m = r.metodos || {};
     const porMetodo = Object.keys(NOMBRE_METODO).filter((k) => m[k]).map((k) => `${NOMBRE_METODO[k]}: ${m[k]}`).join(" · ") || "—";
     el("cli_aud_resultado").innerHTML = `
-      <h4>Resultado: ${esc(info.olt)}${info.tarjeta ? (String(info.tarjeta).includes(",") ? " · tarjetas " : " · tarjeta ") + String(info.tarjeta).replace(/,/g, ", ") : ""}${info.puerto ? (String(info.puerto).includes(",") ? " · puertos " : " · puerto ") + String(info.puerto).replace(/,/g, ", ") : ""} · auditoría del ${fmt(info.fecha_local)}</h4>
+      <h4>Resultado: ${esc(info.olt)}${info.tarjeta ? (String(info.tarjeta).includes(",") ? " · tarjetas " : " · tarjeta ") + String(info.tarjeta).replace(/,/g, ", ") : ""}${info.puerto ? (String(info.puerto).includes(",") ? " · puertos " : " · puerto ") + String(info.puerto).replace(/,/g, ", ") : ""} · auditoría del ${fmt(info.fecha_local)}${info.ticket ? ` · Ticket ${esc(info.ticket)}` : " · Sin ticket"}</h4>
       ${(avisos || []).map((a) => `<p class="msg error">${esc(a)}</p>`).join("")}
       <div class="kv">
         <div><span>ONUs en el archivo:</span> <strong>${r.total}</strong></div>
@@ -509,8 +660,8 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     try {
       const d = await apiGet("/clientes/auditorias");
       cont.innerHTML = d.auditorias.length
-        ? `<table class="rows-table"><thead><tr><th>Fecha de auditoría</th><th>OLT</th><th>Tarj.</th><th>Puerto</th><th>ONUs</th><th>Cruzadas</th><th>Falla</th><th>Power fail</th><th>Caída previa</th><th>Base desact.</th><th>Subida por</th><th></th></tr></thead><tbody>${
-          d.auditorias.map((a) => `<tr><td>${fmt(a.fecha_auditoria_local)}</td><td>${esc(a.olt_nombre)}</td><td>${a.tarjeta ?? "—"}</td><td>${a.puerto ?? "—"}</td><td>${a.total_onus}</td><td>${a.cruzadas}</td><td>${a.falla}</td><td>${a.powerfail}</td><td>${a.caida_previa || 0}</td><td>${a.desactualizadas ? "Sí" : "No"}</td><td>${esc(a.usuario)}</td><td><button type="button" class="btn-secondary cli-recruzar" data-id="${a.id}">Re-cruzar</button></td></tr>`).join("")}</tbody></table>`
+        ? `<table class="rows-table"><thead><tr><th>Fecha de auditoría</th><th>Ticket</th><th>OLT</th><th>Tarj.</th><th>Puerto</th><th>ONUs</th><th>Cruzadas</th><th>Falla</th><th>Power fail</th><th>Caída previa</th><th>Base desact.</th><th>Subida por</th><th></th></tr></thead><tbody>${
+          d.auditorias.map((a) => `<tr><td>${fmt(a.fecha_auditoria_local)}</td><td>${a.ticket ? esc(a.ticket) : "—"}</td><td>${esc(a.olt_nombre)}</td><td>${a.tarjeta ?? "—"}</td><td>${a.puerto ?? "—"}</td><td>${a.total_onus}</td><td>${a.cruzadas}</td><td>${a.falla}</td><td>${a.powerfail}</td><td>${a.caida_previa || 0}</td><td>${a.desactualizadas ? "Sí" : "No"}</td><td>${esc(a.usuario)}</td><td><button type="button" class="btn-secondary cli-recruzar" data-id="${a.id}">Re-cruzar</button></td></tr>`).join("")}</tbody></table>`
         : '<p class="hint">Todavía no hay auditorías cargadas.</p>';
       cont.querySelectorAll(".cli-recruzar").forEach((b) => b.addEventListener("click", () => recruzar(Number(b.dataset.id), b)));
     } catch (err) { cont.innerHTML = `<p class="msg error">${esc(err.message)}</p>`; }
@@ -537,7 +688,7 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
   const audAnalizar = async () => {
     const msg = el("cli_aud_msg_analisis");
     el("cli_aud_preview").classList.add("hidden"); el("cli_aud_resultado").innerHTML = ""; el("cli_aud_lote").innerHTML = "";
-    audLote = []; audAnalisis = null;
+    audLote = []; audAnalisis = null; audTicket = null;
     const archivos = Array.from(el("cli_aud_archivo").files);
     if (!archivos.length) return showMsg(msg, "Elige primero el archivo CSV de SmartOLT.", false);
     if (archivos.length > 1) return audAnalizarVarios(archivos, msg);
@@ -548,7 +699,8 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
       if (!a.onus.length) throw new Error("El archivo no trae ninguna ONU legible.");
       const meta = cliParsearNombreSmartolt(f.name);
       if (!meta) throw new Error("El nombre del archivo no tiene el formato de SmartOLT (SmartOLT_oltid_…_onus_list_AAAA-MM-DD_HH_MM_SS…). No se puede saber la hora de la auditoría.");
-      audAnalisis = a; audNombre = f.name; audMeta = meta;
+      const tkt = await pedirTicketSmartolt({ nombre: f.name, onus: a.onus, indice: 1, total: 1 });
+      audAnalisis = a; audNombre = f.name; audMeta = meta; audTicket = tkt.ticket;
       const olts = Object.entries(a.olts).sort((x, y) => y[1] - x[1]);
       el("cli_aud_olt").textContent = olts.map(([o, n]) => `${o} (${n})`).join(", ");
       const nCientS = a.onus.filter((x) => cliSerialEsCientifico(x.sn)).length;
@@ -557,13 +709,13 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
       el("cli_aud_onus").textContent = `${a.onus.length}${a.malformadas.length ? " (+" + a.malformadas.length + " filas mal formadas descartadas)" : ""}`;
       el("cli_aud_estados").textContent = Object.entries(a.estados).map(([k, v]) => `${k}: ${v}`).join(" · ");
       el("cli_aud_utc").textContent = fmt(meta.utc) + " (UTC)";
+      el("cli_aud_ticket").textContent = audTicket || "Sin ticket";
       el("cli_aud_fecha").value = meta.local.slice(0, 16);
       el("cli_aud_preview").classList.remove("hidden");
       showMsg(msg, "Archivo analizado. Confirma la hora de la auditoría (hora de Caracas) y carga.", true);
     } catch (err) { showMsg(msg, err.message, false); }
   };
 
-  // ---- Varios archivos de SmartOLT a la vez: se analizan todos y se cargan uno por uno, del más antiguo al más reciente ----
   async function audAnalizarVarios(archivos, msg) {
     const vistos = new Set(), items = [], problemas = [];
     for (let i = 0; i < archivos.length; i++) {
@@ -578,19 +730,22 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
         const meta = cliParsearNombreSmartolt(f.name);
         if (!meta) throw new Error("el nombre no tiene el formato de SmartOLT");
         const olt = Object.entries(a.olts).sort((x, y) => y[1] - x[1])[0][0];
-        items.push({ nombre: f.name, a, meta, olt });
+        items.push({ nombre: f.name, a, meta, olt, ticket: null });
       } catch (err) { problemas.push(`${f.name}: ${err.message}`); }
     }
     if (!items.length) return showMsg(msg, "Ninguno de los archivos se pudo leer. " + problemas.slice(0, 5).join(" · "), false);
-    // Los que ya se cargaron antes (mismo nombre de archivo) se saltan, para no duplicar auditorías al reanudar
     let yaCargados = 0;
     try {
       const ya = new Set((await apiSend("/clientes/auditoria/existentes", "POST", { archivos: items.map((x) => x.nombre) })).cargados || []);
       yaCargados = items.filter((x) => ya.has(x.nombre)).length;
       for (let i = items.length - 1; i >= 0; i--) if (ya.has(items[i].nombre)) items.splice(i, 1);
-    } catch (e) { /* si falla la consulta se cargan todos */ }
+    } catch (e) {}
     if (!items.length) { audLote = []; return showMsg(msg, `Los ${yaCargados} archivos ya estaban cargados: no queda nada por subir.`, true); }
     items.sort((x, y) => String(x.meta.utc).localeCompare(String(y.meta.utc)));
+    for (let i = 0; i < items.length; i++) {
+      const tkt = await pedirTicketSmartolt({ nombre: items[i].nombre, onus: items[i].a.onus, indice: i + 1, total: items.length });
+      items[i].ticket = tkt.ticket;
+    }
     audLote = items;
     const totalOnus = items.reduce((t, x) => t + x.a.onus.length, 0);
     const olts = new Set(items.map((x) => x.olt));
@@ -600,10 +755,11 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     el("cli_aud_onus").textContent = formatearMiles(totalOnus);
     el("cli_aud_estados").textContent = Object.entries(estados).map(([k, v]) => `${k}: ${formatearMiles(v)}`).join(" · ");
     el("cli_aud_utc").textContent = `${fmt(items[0].meta.utc)} a ${fmt(items[items.length - 1].meta.utc)} (UTC)`;
-    el("cli_aud_fecha").closest(".field").classList.add("hidden");   // en lote se usa la hora del nombre de cada archivo
-    el("cli_aud_lote").innerHTML = `<p class="hint">Se cargarán uno por uno, del más antiguo al más reciente, con la hora de Caracas que trae el nombre de cada archivo, en tandas de ${TANDA_AUD} archivos: al terminar cada tanda pulsas «Confirmar y cargar» otra vez. Si D1 llega a su tope diario (margen de 1.000), no se puede subir nada más hasta las 8:00 pm.</p>` +
-      `<table class="rows-table"><thead><tr><th>Archivo / OLT</th><th>ONUs</th><th>Hora (Caracas)</th></tr></thead><tbody>` +
-      items.map((x) => `<tr><td>${esc(x.olt)} <small>${esc(x.nombre.slice(0, 60))}</small></td><td>${x.a.onus.length}</td><td>${esc(fmt(x.meta.local))}</td></tr>`).join("") + `</tbody></table>` +
+    el("cli_aud_ticket").textContent = [...new Set(items.map((x) => x.ticket || "Sin ticket"))].join(", ");
+    el("cli_aud_fecha").closest(".field").classList.add("hidden");
+    el("cli_aud_lote").innerHTML = `<p class="hint">Se cargarán uno por uno, del más antiguo al más reciente, con la hora de Caracas que trae el nombre de cada archivo, en tandas de ${TANDA_AUD} archivos: al terminar cada tanda pulsas «Confirmar y cargar» otra vez.</p>` +
+      `<table class="rows-table"><thead><tr><th>Archivo / OLT</th><th>Ticket</th><th>ONUs</th><th>Hora (Caracas)</th></tr></thead><tbody>` +
+      items.map((x) => `<tr><td>${esc(x.olt)} <small>${esc(x.nombre.slice(0, 60))}</small></td><td>${x.ticket ? esc(x.ticket) : "Sin ticket"}</td><td>${x.a.onus.length}</td><td>${esc(fmt(x.meta.local))}</td></tr>`).join("") + `</tbody></table>` +
       (yaCargados ? `<p class="hint">Se saltan ${yaCargados} archivo(s) que ya estaban cargados.</p>` : "") + (problemas.length ? `<p class="msg error">No se incluyen ${problemas.length} archivo(s): ${problemas.slice(0, 8).map(esc).join(" · ")}${problemas.length > 8 ? " …" : ""}</p>` : "");
     el("cli_aud_preview").classList.remove("hidden");
     showMsg(msg, `${items.length} archivos por cargar (${formatearMiles(totalOnus)} ONUs)${yaCargados ? `, ${yaCargados} ya estaban cargados` : ""}. Revisa y confirma la carga.`, true);
@@ -611,7 +767,6 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
   const pausa2 = () => new Promise((r) => setTimeout(r, 0));
   el("cli_aud_btn_analizar").addEventListener("click", audAnalizar); window.cliAnalizarAuditoria = audAnalizar;
 
-  // ---- Aviso de diferencia de fechas entre SmartOLT y Grafana (no bloquea: pide confirmación) ----
   const textoDiferencia = (h) => {
     if (h < 24) { const n = Math.round(h); return `${n} ${n === 1 ? "hora" : "horas"}`; }
     const d = Math.round(h / 24); return `${d} ${d === 1 ? "día" : "días"}`;
@@ -648,20 +803,20 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     });
   }
 
-  // Sube una auditoría (un archivo) y la cruza. Devuelve { fin, avisos, olt }, o null si el usuario canceló por la diferencia de fechas.
   async function subirAuditoria(it, hora, msg, opts = {}) {
     let audId = null;
     try {
       const ini = await apiSend("/clientes/auditoria/iniciar", "POST", {
         archivo: it.nombre, olt_id_smartolt: it.meta.oltid, olt_nombre: it.olt, tarjeta: it.meta.tarjeta, puerto: it.meta.puerto,
         estado_filtro: it.meta.estado, fecha_auditoria_utc: it.meta.utc, fecha_auditoria_local: hora.length === 16 ? hora + ":00" : hora, total_onus: it.a.onus.length,
+        ticket: it.ticket || null,
       });
       audId = ini.auditoria_id;
       const fechaSmart = hora.length === 16 ? hora + ":00" : hora;
       const difs = ini.bases.filter((b) => b.desactualizada);
       if (difs.length && !(opts.acepta && opts.acepta.ok)) {
         if (!(await confirmarDiferenciaFechas(difs, fechaSmart, opts.nLote || 1))) {
-          try { await apiSend("/clientes/auditoria/abortar", "POST", { auditoria_id: audId }); } catch (e) { /* nada */ }
+          try { await apiSend("/clientes/auditoria/abortar", "POST", { auditoria_id: audId }); } catch (e) {}
           audId = null;
           return null;
         }
@@ -676,14 +831,15 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
       }
       const fin = await apiSend("/clientes/auditoria/finalizar", "POST", { auditoria_id: audId, esperadas: it.a.onus.length });
       audId = null;
+      if (it.ticket && window.cliTicketsSesion) window.cliTicketsSesion.add(it.ticket);
       return { fin, avisos, olt: it.olt, lecturas };
     } catch (err) {
-      if (audId) { try { await apiSend("/clientes/auditoria/abortar", "POST", { auditoria_id: audId }); } catch (e) { /* nada */ } }
+      if (audId) { try { await apiSend("/clientes/auditoria/abortar", "POST", { auditoria_id: audId }); } catch (e) {} }
       throw err;
     }
   }
 
-  const TANDA_AUD = 25;   // archivos de SmartOLT por pulsación: así el consumo diario de D1 se puede vigilar entre tandas
+  const TANDA_AUD = 25;
   const audCargarVarios = async () => {
     const msg = el("cli_aud_msg_carga"), btn = el("cli_aud_btn_cargar");
     const todos = audLote.slice(), lote = todos.slice(0, TANDA_AUD), acepta = { ok: false }, filas = [];
@@ -698,11 +854,13 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
         catch (err) { detenido = `Se detuvo en el archivo ${i + 1} de ${todos.length} (${it.olt}): ${err.message}`; break; }
         if (!r) { detenido = `Cargas canceladas desde el archivo ${i + 1} de ${lote.length}.`; break; }
         hechas++;
-        filas.push(`<tr><td>${esc(it.olt)}</td><td>${r.fin.resumen.total}</td><td>${r.fin.resumen.cruzadas}</td><td>${esc(fmt(r.fin.auditoria.fecha_local))}</td><td>${formatearMiles(r.lecturas)}</td></tr>`);
+        filas.push(`<tr><td>${esc(it.olt)}</td><td>${it.ticket ? esc(it.ticket) : "—"}</td><td>${r.fin.resumen.total}</td><td>${r.fin.resumen.cruzadas}</td><td>${esc(fmt(r.fin.auditoria.fecha_local))}</td><td>${formatearMiles(r.lecturas)}</td></tr>`);
         audLote = todos.slice(i + 1);
       }
-      el("cli_aud_resultado").innerHTML = filas.length ? `<h4>Auditorías cargadas en este lote (${hechas})</h4><table class="rows-table"><thead><tr><th>OLT</th><th>ONUs</th><th>Cruzadas</th><th>Hora (Caracas)</th><th>Lecturas D1</th></tr></thead><tbody>${filas.join("")}</tbody></table>` : "";
+      el("cli_aud_resultado").innerHTML = filas.length ? `<h4>Auditorías cargadas en este lote (${hechas})</h4><table class="rows-table"><thead><tr><th>OLT</th><th>Ticket</th><th>ONUs</th><th>Cruzadas</th><th>Hora (Caracas)</th><th>Lecturas D1</th></tr></thead><tbody>${filas.join("")}</tbody></table>` : "";
       cargarAuditorias();
+      if (window.coRefrescarOpciones) window.coRefrescarOpciones();
+      if (window.igRefrescarOpciones) window.igRefrescarOpciones();
       if (detenido) {
         const pend = todos.slice(hechas);
         el("cli_aud_lote").innerHTML = `<p class="msg error">Quedan ${pend.length} archivo(s) sin cargar:</p><ul>${pend.slice(0, 40).map((x) => `<li>${esc(x.olt)} <small>${esc(x.nombre.slice(0, 70))}</small></li>`).join("")}${pend.length > 40 ? `<li>… y ${pend.length - 40} más</li>` : ""}</ul>`;
@@ -732,13 +890,15 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     const olt = Object.entries(a.olts).sort((x, y) => y[1] - x[1])[0][0];
     btn.disabled = true;
     try {
-      const r = await subirAuditoria({ nombre: audNombre, a, meta: audMeta, olt }, hora, msg);
+      const r = await subirAuditoria({ nombre: audNombre, a, meta: audMeta, olt, ticket: audTicket }, hora, msg);
       if (!r) { showMsg(msg, "Carga cancelada: no se guardó nada.", false); return false; }
       const { fin, avisos } = r;
       showMsg(msg, `Auditoría cargada: ${fin.resumen.cruzadas} de ${fin.resumen.total} ONUs cruzadas.`, true);
-      pintarResumen(fin.resumen, { olt, tarjeta: audMeta.tarjetaTxt, puerto: audMeta.puertoTxt, fecha_local: fin.auditoria.fecha_local }, avisos, fin.asociacion);
-      el("cli_aud_preview").classList.add("hidden"); el("cli_aud_archivo").value = ""; audAnalisis = null;
+      pintarResumen(fin.resumen, { olt, tarjeta: audMeta.tarjetaTxt, puerto: audMeta.puertoTxt, fecha_local: fin.auditoria.fecha_local, ticket: audTicket }, avisos);
+      el("cli_aud_preview").classList.add("hidden"); el("cli_aud_archivo").value = ""; audAnalisis = null; audTicket = null;
       cargarAuditorias();
+      if (window.coRefrescarOpciones) window.coRefrescarOpciones();
+      if (window.igRefrescarOpciones) window.igRefrescarOpciones();
       return true;
     } catch (err) {
       showMsg(msg, "La carga falló y no se guardó nada: " + err.message, false);
@@ -746,7 +906,7 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
   };
   el("cli_aud_btn_cargar").addEventListener("click", audCargar); window.cliCargarAuditoria = audCargar;
 
-  // ---- Carga conjunta: un solo botón para analizar y otro para cargar (Grafana primero, luego SmartOLT) ----
+  // ---- Carga conjunta ----
   let listo = { g: false, s: false };
   const oculto = (id) => el(id).classList.contains("hidden");
   el("cli_u_analizar").addEventListener("click", async () => {
@@ -796,31 +956,64 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
 (function () {
   const el = (id) => document.getElementById(id);
   if (!el("ig_contenido")) return;
+  if (typeof CL_MS !== "undefined" && !CL_MS.includes("ig_ticket")) CL_MS.push("ig_ticket");
+  if (typeof CL_MS_BUSCAR !== "undefined" && !CL_MS_BUSCAR.includes("ig_ticket")) CL_MS_BUSCAR.push("ig_ticket");
+
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const num = (n) => Number(n || 0).toLocaleString("es-VE");
   const COLS = [
-    ["nombre", "Nombre del cliente"], ["cuenta", "Cuenta"], ["telefono_casa", "Teléfono"], ["telefono_oficina", "Teléfono oficina"], ["correo", "Correo"],
+    ["ticket", "Número de ticket"], ["nombre", "Nombre del cliente"], ["cuenta", "Nro. de contrato"], ["sn", "Serial ONU"],
+    ["telefono_casa", "Teléfono"], ["telefono_oficina", "Teléfono oficina"], ["correo", "Correo"],
     ["estado", "Estado"], ["ciudad", "Ciudad"], ["localidad", "Localidad"], ["sector", "Sector"], ["edificio", "Edificio"], ["oficina", "Oficina"],
-    ["olt", "OLT"], ["tarjeta", "Tarjeta"], ["puerto", "Puerto"], ["estado_contrato", "Estado del contrato"], 
+    ["olt", "OLT"], ["tarjeta", "Tarjeta"], ["puerto", "Puerto"], ["estado_contrato", "Estado del contrato"],
   ];
   let grid = null, filas = [], nombreArchivo = "clientes";
+  let estadoVista = { nivel: "oficinas", ofId: null, ofNombre: null, olt: null };
 
   const edificio = (c) => (typeof smoEdificioDeDireccion === "function" ? smoEdificioDeDireccion(c.direccion) : "");
+  const ticketQuery = () => {
+    const v = typeof clVals === "function" ? clVals("ig_ticket") : [];
+    return v.length ? "&ticket=" + encodeURIComponent(v.join(",")) : "";
+  };
   const ruta = (partes) => {
     el("ig_ruta").innerHTML = partes.map((p, i) => (p.ir ? `<a data-i="${i}">${esc(p.t)}</a>` : `<span class="ig-actual">${esc(p.t)}</span>`)).join('<span class="ig-sep">›</span>');
     el("ig_ruta").querySelectorAll("a").forEach((a) => a.addEventListener("click", () => partes[+a.dataset.i].ir()));
   };
   const msg = (t, ok) => { const m = el("ig_msg"); m.className = "msg" + (t ? (ok ? "" : " error") : ""); m.textContent = t || ""; };
-  const destruir = () => { if (grid) { try { grid.destroy(); } catch (e) { /* ya destruida */ } grid = null; } };
+  const destruir = () => { if (grid) { try { grid.destroy(); } catch (e) {} grid = null; } };
+  const pintarIndicadores = (items) => {
+    const box = el("ig_indicadores");
+    if (!box) return;
+    if (!items || !items.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    box.innerHTML = items.map(([val, lbl, cls]) => `<div class="ml-tile ${cls || ""}"><b>${num(val)}</b><span>${esc(lbl)}</span></div>`).join("");
+    box.classList.remove("hidden");
+  };
+
+  async function cargarTicketsIg() {
+    try {
+      const op = await apiGet("/clientes/clientes-olt/opciones");
+      const set = new Set([...(op.tickets || []), ...(window.cliTicketsSesion || [])]);
+      const ordenados = [...set].sort((a, b) => (Number(b) || 0) - (Number(a) || 0) || b.localeCompare(a));
+      const ops = [{ value: "__SIN_TICKET__", label: "Sin ticket" }, ...ordenados.map((t) => ({ value: t, label: t }))];
+      llenarSelectSimple("ig_ticket", ops, "Todos");
+    } catch (e) {}
+  }
 
   async function verOficinas() {
+    estadoVista = { nivel: "oficinas", ofId: null, ofNombre: null, olt: null };
     destruir(); msg("Cargando oficinas…", true);
     ruta([{ t: "Oficinas" }]);
     try {
-      const d = await apiGet("/clientes/informe2?nivel=oficinas");
+      const d = await apiGet("/clientes/informe2?nivel=oficinas" + ticketQuery());
       msg("");
-      if (!d.oficinas.length) { el("ig_contenido").innerHTML = '<p class="hint">Todavía no hay clientes conocidos. Se llena al subir archivos de SmartOLT (Administración › Repositorio de clientes).</p>'; return; }
+      if (!d.oficinas.length) {
+        pintarIndicadores([]);
+        el("ig_contenido").innerHTML = `<p class="hint">${ticketQuery() ? "No hay clientes conocidos para el ticket seleccionado." : "Todavía no hay clientes conocidos. Se llena al subir archivos de SmartOLT (Administración › Repositorio de clientes)."}</p>`;
+        return;
+      }
       const total = d.oficinas.reduce((t, o) => t + o.clientes, 0);
+      const totalOlts = d.oficinas.reduce((t, o) => t + o.olts, 0);
+      pintarIndicadores([[d.oficinas.length, "Oficinas"], [totalOlts, "OLTs"], [total, "Clientes conocidos"]]);
       el("ig_contenido").innerHTML = `<p class="hint">${num(d.oficinas.length)} oficinas · ${num(total)} clientes conocidos. Elige una oficina.</p><div class="ig-grid">${
         d.oficinas.map((o) => `<button type="button" class="ig-card ${o.clientes ? "" : "vacia"}" data-of="${esc(o.oficina_id)}" data-nombre="${esc(o.oficina)}"><b>${esc(o.oficina)}</b><span>${num(o.olts)} OLT${o.olts === 1 ? "" : "s"} · ${num(o.clientes)} cliente${o.clientes === 1 ? "" : "s"} conocidos</span></button>`).join("")}</div>`;
       el("ig_contenido").querySelectorAll(".ig-card").forEach((b) => b.addEventListener("click", () => verOlts(b.dataset.of, b.dataset.nombre)));
@@ -828,45 +1021,74 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
   }
 
   async function verOlts(ofId, ofNombre) {
+    estadoVista = { nivel: "olts", ofId, ofNombre, olt: null };
     destruir(); msg("Cargando OLTs…", true);
     ruta([{ t: "Oficinas", ir: verOficinas }, { t: ofNombre }]);
     try {
-      const d = await apiGet("/clientes/informe2?nivel=olts&oficina_id=" + encodeURIComponent(ofId));
+      const d = await apiGet("/clientes/informe2?nivel=olts&oficina_id=" + encodeURIComponent(ofId) + ticketQuery());
       msg("");
-      el("ig_contenido").innerHTML = `<div class="ig-barra"><button type="button" class="btn-secondary" id="ig_of_xlsx">Descargar Excel de toda la oficina</button><span class="hint">${num(d.olts.length)} OLTs. Elige una para ver sus clientes.</span></div>` +
-        (d.olts.length ? `<div class="ig-grid">${d.olts.map((o) => `<button type="button" class="ig-card ${o.clientes ? "" : "vacia"}" data-olt="${esc(o.olt)}"><b>${esc(o.olt)}</b><span>${num(o.clientes)} cliente${o.clientes === 1 ? "" : "s"} conocidos</span></button>`).join("")}</div>` : '<p class="hint">Esta oficina no tiene OLTs registradas.</p>');
+      const total = d.olts.reduce((t, o) => t + o.clientes, 0);
+      pintarIndicadores([[d.olts.length, "OLTs en la oficina"], [total, "Clientes conocidos"]]);
+      el("ig_contenido").innerHTML = `<div class="ig-barra"><button type="button" class="btn-secondary" id="ig_of_xlsx" ${total ? "" : "disabled"}>Descargar Excel de toda la oficina</button><span class="hint">${num(d.olts.length)} OLTs. Elige una para ver sus clientes.</span></div>` +
+        (d.olts.length ? `<div class="ig-grid">${d.olts.map((o) => `<button type="button" class="ig-card ${o.clientes ? "" : "vacia"}" data-olt="${esc(o.olt)}"><b>${esc(o.olt)}</b><span>${num(o.clientes)} cliente${o.clientes === 1 ? "" : "s"} conocidos</span></button>`).join("")}</div>` : '<p class="hint">No hay OLTs con clientes para el filtro actual.</p>');
       el("ig_contenido").querySelectorAll(".ig-card").forEach((b) => b.addEventListener("click", () => verClientes({ olt: b.dataset.olt }, ofId, ofNombre)));
       el("ig_of_xlsx").addEventListener("click", async () => {
         const b = el("ig_of_xlsx"); b.disabled = true; msg("Preparando el Excel de la oficina…", true);
-        try { const r = await apiGet("/clientes/informe2?nivel=clientes&oficina_id=" + encodeURIComponent(ofId)); exportar(r.clientes, ofNombre.replace(/[^A-Za-z0-9]+/g, "_"), "xlsx"); msg(r.truncado ? `Se descargaron los primeros ${num(r.clientes.length)} de ${num(r.total)} clientes: baja por OLT para tener todos.` : "", !r.truncado); if (!r.truncado) msg(""); }
-        catch (err) { msg(err.message, false); } finally { b.disabled = false; }
+        try {
+          const r = await apiGet("/clientes/informe2?nivel=clientes&oficina_id=" + encodeURIComponent(ofId) + ticketQuery());
+          exportar(r.clientes, ofNombre.replace(/[^A-Za-z0-9]+/g, "_"), "xlsx");
+          msg(r.truncado ? `Se descargaron los primeros ${num(r.clientes.length)} de ${num(r.total)} clientes: baja por OLT para tener todos.` : "", !r.truncado);
+          if (!r.truncado) msg("");
+        } catch (err) { msg(err.message, false); } finally { b.disabled = false; }
       });
     } catch (err) { msg(err.message, false); }
   }
 
-  const conEdificio = (lista) => lista.map((c) => ({ ...c, edificio: edificio(c) }));
+  const normalizarFila = (c) => ({
+    ...c,
+    ticket: c.ticket && c.ticket !== "-" ? String(c.ticket) : "-",
+    cuenta: String(c.cuenta ?? ""),
+    sn: String(c.sn ?? ""),
+    edificio: edificio(c),
+  });
   function exportar(lista, nombre, tipo) {
-    const datos = conEdificio(lista).map((c) => { const o = {}; COLS.forEach(([k, t]) => { o[t] = c[k] ?? ""; }); return o; });
+    const datos = lista.map(normalizarFila).map((c) => { const o = {}; COLS.forEach(([k, t]) => { o[t] = c[k] ?? ""; }); return o; });
     const hoy = new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
     if (tipo === "csv") { exportarCSVGenerico(datos, `clientes_${nombre}_${hoy}.csv`); return; }
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(datos), "Clientes"); XLSX.writeFile(wb, `clientes_${nombre}_${hoy}.xlsx`);
+    cliExportarExcel(datos, "Clientes", `clientes_${nombre}_${hoy}.xlsx`);
   }
 
   async function verClientes(filtro, ofId, ofNombre) {
+    estadoVista = { nivel: "clientes", ofId, ofNombre, olt: filtro.olt };
     destruir(); msg("Cargando clientes…", true);
     ruta([{ t: "Oficinas", ir: verOficinas }, { t: ofNombre, ir: () => verOlts(ofId, ofNombre) }, { t: filtro.olt }]);
     try {
-      const d = await apiGet("/clientes/informe2?nivel=clientes&olt=" + encodeURIComponent(filtro.olt));
+      const d = await apiGet("/clientes/informe2?nivel=clientes&olt=" + encodeURIComponent(filtro.olt) + ticketQuery());
       msg(d.truncado ? `Se muestran los primeros ${num(d.clientes.length)} de ${num(d.total)} clientes.` : "", !d.truncado);
-      filas = conEdificio(d.clientes); nombreArchivo = filtro.olt;
+      filas = d.clientes.map(normalizarFila); nombreArchivo = filtro.olt;
       el("ig_contenido").innerHTML = `<div class="ig-barra"><button type="button" class="btn-secondary" id="ig_xlsx">Descargar Excel</button><button type="button" class="btn-secondary" id="ig_csv">Descargar CSV</button><span class="hint" id="ig_conteo"></span></div><div id="ig_grid"></div>`;
-      if (!filas.length) { el("ig_grid").innerHTML = '<p class="hint">Todavía no hay clientes conocidos en esta OLT.</p>'; el("ig_xlsx").disabled = el("ig_csv").disabled = true; return; }
-      const cols = COLS.map(([c, t]) => ({ title: t, field: c, headerFilter: "input", minWidth: 80, ...(c === "nombre" ? { frozen: true } : {}),
-        ...(c === "tarjeta" || c === "puerto" ? { sorter: "number", hozAlign: "right", headerFilterFunc: (hv, rv) => String(rv ?? "").includes(String(hv)) } : {}) }));
+      const actualizarInd = (lista) => {
+        const conTkt = lista.filter((x) => x.ticket && x.ticket !== "-").length;
+        const activos = lista.filter((x) => String(x.estado_contrato || "").toLowerCase() === "activo").length;
+        pintarIndicadores([[lista.length, "Clientes en la vista"], [conTkt, "Con ticket"], [lista.length - conTkt, "Sin ticket"], [activos, "Contratos activos"]]);
+      };
+      actualizarInd(filas);
+      if (!filas.length) { el("ig_grid").innerHTML = '<p class="hint">No hay clientes conocidos para esos filtros.</p>'; el("ig_xlsx").disabled = el("ig_csv").disabled = true; return; }
+      const cols = COLS.map(([c, t]) => ({
+        title: t, field: c, headerFilter: "input", minWidth: 80,
+        ...(c === "nombre" ? { frozen: true } : {}),
+        ...(c === "sn" ? { cssClass: "col-mono" } : {}),
+        ...(c === "tarjeta" || c === "puerto" ? { sorter: "number", hozAlign: "right", headerFilterFunc: (hv, rv) => String(rv ?? "").includes(String(hv)) } : {}),
+      }));
       const alto = () => Math.max(360, window.innerHeight - el("ig_grid").getBoundingClientRect().top - 14);
       el("ig_grid").style.height = alto() + "px";
       grid = new Tabulator("#ig_grid", { data: filas, columns: cols, layout: "fitDataFill", height: alto(), placeholder: "Sin resultados con esos filtros" });
-      const conteo = () => { if (grid) el("ig_conteo").textContent = `${num(grid.getDataCount("active"))} de ${num(filas.length)} clientes. Cada columna tiene su filtro; el Excel baja lo que ves.`; };
+      const conteo = () => {
+        if (!grid) return;
+        const act = grid.getData("active");
+        actualizarInd(act);
+        el("ig_conteo").textContent = `${num(act.length)} de ${num(filas.length)} clientes. Cada columna tiene su filtro; el Excel baja lo que ves.`;
+      };
       grid.on("tableBuilt", conteo); grid.on("dataFiltered", () => setTimeout(conteo, 0)); grid.on("renderComplete", conteo);
       const visibles = () => (grid ? grid.getData("active") : filas);
       el("ig_xlsx").addEventListener("click", () => exportar(visibles(), nombreArchivo, "xlsx"));
@@ -874,7 +1096,21 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     } catch (err) { msg(err.message, false); }
   }
 
-  window.igAbrir = () => { if (!el("ig_contenido").innerHTML.trim() || grid === null) verOficinas(); };
+  let debIg = null;
+  el("ig_ticket").addEventListener("change", () => {
+    clearTimeout(debIg);
+    debIg = setTimeout(() => {
+      if (estadoVista.nivel === "clientes") verClientes({ olt: estadoVista.olt }, estadoVista.ofId, estadoVista.ofNombre);
+      else if (estadoVista.nivel === "olts") verOlts(estadoVista.ofId, estadoVista.ofNombre);
+      else verOficinas();
+    }, 150);
+  });
+
+  window.igRefrescarOpciones = cargarTicketsIg;
+  window.igAbrir = async () => {
+    await cargarTicketsIg();
+    if (!el("ig_contenido").innerHTML.trim() || grid === null) verOficinas();
+  };
 })();
 
 
@@ -885,19 +1121,44 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
   const el = (id) => document.getElementById(id);
   if (!el("co_grid") || typeof CL_MS === "undefined") return;
   const num = (n) => Number(n || 0).toLocaleString("es-VE");
-  const IDS = ["co_sucursal", "co_estado", "co_oficina", "co_olt", "co_estatus_olt", "co_estatus_grafana"];
+  const IDS = ["co_ticket", "co_sucursal", "co_estado", "co_oficina", "co_olt", "co_estatus_olt", "co_estatus_grafana"];
   IDS.forEach((i) => { if (!CL_MS.includes(i)) CL_MS.push(i); });
+  if (typeof CL_MS_BUSCAR !== "undefined" && !CL_MS_BUSCAR.includes("co_ticket")) CL_MS_BUSCAR.push("co_ticket");
+
   const COLS = [
-    ["nombre", "Nombre"], ["telefono", "Teléfono"], ["telefono_oficina", "Teléfono oficina"], ["correo", "Correo"], ["cuenta", "Nro. de contrato"], ["cedula", "Cédula"],
+    ["ticket", "Número de ticket"], ["nombre", "Nombre"], ["telefono", "Teléfono"], ["telefono_oficina", "Teléfono oficina"], ["correo", "Correo"], ["cuenta", "Nro. de contrato"], ["cedula", "Cédula"],
     ["sucursal", "Sucursal"], ["estado", "Estado"], ["oficina", "Oficina"], ["olt", "OLT"], ["tarjeta", "Tarjeta"], ["puerto", "Puerto"], ["sector", "Sector"],
     ["municipio", "Municipio"], ["direccion", "Dirección"], ["ubicacion", "Ubicación (SmartOLT)"], ["estatus_grafana", "Estatus Grafana"], ["estatus_olt", "Estatus SmartOLT"],
     ["serial", "Serial ONU"], ["ultima_vez", "Visto en SmartOLT"],
   ];
-  let opciones = null, grid = null, cargadas = 0, parar = false, ocupado = false;
+  let opciones = null, grid = null, cargadas = 0, parar = false, ocupado = false, pendienteBuscar = false;
   const msg = (t, ok) => { const m = el("co_msg"); m.className = "msg" + (t ? (ok ? "" : " error") : ""); m.textContent = t || ""; };
   const hoy = () => new Date(Date.now() - 4 * 3600000).toISOString().slice(0, 10);
 
+  function pintarIndicadoresCo(lista) {
+    const box = el("co_indicadores");
+    if (!box) return;
+    if (!lista || !lista.length) { box.classList.add("hidden"); box.innerHTML = ""; return; }
+    const conTkt = lista.filter((x) => x.ticket && x.ticket !== "-").length;
+    const activos = lista.filter((x) => String(x.estatus_grafana || "").toLowerCase() === "activo").length;
+    const falla = lista.filter((x) => /^(los|offline)$/i.test(String(x.estatus_olt || "").trim())).length;
+    const luz = lista.filter((x) => /^power\s*fail$/i.test(String(x.estatus_olt || "").trim())).length;
+    const online = lista.filter((x) => /^online$/i.test(String(x.estatus_olt || "").trim())).length;
+    const tiles = [
+      [lista.length, "Registros", ""],
+      [conTkt, "Con ticket", ""],
+      [lista.length - conTkt, "Sin ticket", ""],
+      [activos, "Contratos activos", ""],
+      [falla, "En falla (LOS / Offline)", "t-falla"],
+      [luz, "Power fail", "t-luz"],
+      [online, "Online", ""],
+    ];
+    box.innerHTML = tiles.map(([v, t, cls]) => `<div class="ml-tile ${cls}"><b>${num(v)}</b><span>${t}</span></div>`).join("");
+    box.classList.remove("hidden");
+  }
+
   function llenarOlts() {
+    if (!opciones) return;
     const ofis = new Set(clVals("co_oficina").map(String));
     const lista = (opciones.olts || []).filter((o) => !ofis.size || ofis.has(String(o.oficina_id)));
     llenarSelectSimple("co_olt", lista.map((o) => ({ value: o.olt, label: o.olt })), "Todas");
@@ -908,55 +1169,72 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     try {
       opciones = await apiGet("/clientes/clientes-olt/opciones");
       const simple = (v) => v.map((x) => ({ value: x, label: x }));
+      const tkSet = new Set([...(opciones.tickets || []), ...(window.cliTicketsSesion || [])]);
+      const tkOrd = [...tkSet].sort((a, b) => (Number(b) || 0) - (Number(a) || 0) || b.localeCompare(a));
+      llenarSelectSimple("co_ticket", [{ value: "__SIN_TICKET__", label: "Sin ticket" }, ...tkOrd.map((t) => ({ value: t, label: t }))], "Todos");
       llenarSelectSimple("co_sucursal", simple(opciones.sucursales), "Todas");
       llenarSelectSimple("co_estado", simple(opciones.estados), "Todos");
       llenarSelectSimple("co_oficina", opciones.oficinas.map((o) => ({ value: o.id, label: o.nombre })), "Todas");
       llenarSelectSimple("co_estatus_olt", simple(opciones.estatus_olt), "Todos");
       llenarSelectSimple("co_estatus_grafana", simple(opciones.estatus_grafana), "Todos");
       llenarOlts();
-      el("co_oficina").addEventListener("change", llenarOlts);
+      if (!el("co_oficina").dataset.boundOlt) {
+        el("co_oficina").dataset.boundOlt = "1";
+        el("co_oficina").addEventListener("change", llenarOlts);
+      }
       if (!silencio) msg(opciones.olts.length ? "" : "Todavía no hay clientes conocidos. Se llena al subir archivos de SmartOLT.", true);
     } catch (err) { opciones = null; if (!silencio) msg(err.message, false); }
   }
 
-  const query = () => IDS.map((id) => [id.replace(/^co_/, "").replace("estatus_olt", "estatus_olt"), clVals(id)])
+  const query = () => IDS.map((id) => [id.replace(/^co_/, ""), clVals(id)])
     .filter(([, v]) => v.length).map(([k, v]) => `${k === "oficina" ? "oficina_id" : k}=${encodeURIComponent(v.join(","))}`).join("&");
 
   async function buscar() {
-    if (ocupado) return;
+    if (ocupado) { pendienteBuscar = true; return; }
     ocupado = true; parar = false; cargadas = 0;
     el("co_buscar").disabled = true; el("co_detener").classList.remove("hidden"); el("co_xlsx").disabled = el("co_csv").disabled = true; el("co_actualizar").disabled = true;
-    if (grid) { try { grid.destroy(); } catch (e) { /* ya destruida */ } grid = null; }
+    if (grid) { try { grid.destroy(); } catch (e) {} grid = null; }
+    pintarIndicadoresCo([]);
     const q = query();
     let desde = 0, primera = true;
     try {
       for (let guard = 0; guard < 400 && !parar; guard++) {
         const d = await apiGet(`/clientes/clientes-olt/lista?${q}${q ? "&" : ""}desde=${desde}`);
+        const lote = d.clientes.map((c) => ({ ...c, ticket: c.ticket && c.ticket !== "-" ? String(c.ticket) : "-", cuenta: String(c.cuenta ?? ""), serial: String(c.serial ?? "") }));
         if (primera) {
           primera = false;
           const alto = () => Math.max(360, window.innerHeight - el("co_grid").getBoundingClientRect().top - 14);
           el("co_grid").style.height = alto() + "px";
-          const cols = COLS.map(([c, t]) => ({ title: t, field: c, headerFilter: "input", minWidth: 90, ...(c === "nombre" ? { frozen: true } : {}),
-            ...(c === "tarjeta" || c === "puerto" ? { sorter: "number", hozAlign: "right", headerFilterFunc: (hv, rv) => String(rv ?? "").includes(String(hv)) } : {}) }));
-          grid = new Tabulator("#co_grid", { data: d.clientes, columns: cols, layout: "fitDataFill", height: alto(), placeholder: "Sin resultados con esos filtros" });
-        } else if (d.clientes.length) grid.addData(d.clientes);
-        cargadas += d.clientes.length;
+          const cols = COLS.map(([c, t]) => ({
+            title: t, field: c, headerFilter: "input", minWidth: 90,
+            ...(c === "nombre" ? { frozen: true } : {}),
+            ...(c === "serial" ? { cssClass: "col-mono" } : {}),
+            ...(c === "tarjeta" || c === "puerto" ? { sorter: "number", hozAlign: "right", headerFilterFunc: (hv, rv) => String(rv ?? "").includes(String(hv)) } : {}),
+          }));
+          grid = new Tabulator("#co_grid", { data: lote, columns: cols, layout: "fitDataFill", height: alto(), placeholder: "Sin resultados con esos filtros" });
+          grid.on("dataFiltered", () => setTimeout(() => { if (grid) pintarIndicadoresCo(grid.getData("active")); }, 0));
+        } else if (lote.length) grid.addData(lote);
+        cargadas += lote.length;
         el("co_conteo").textContent = `${num(cargadas)} clientes cargados${d.siguiente !== null && !parar ? "…" : ""}`;
         if (d.siguiente === null) { desde = null; break; }
         desde = d.siguiente;
       }
       const completo = desde === null;
+      if (grid) pintarIndicadoresCo(grid.getData("active"));
       el("co_conteo").textContent = `${num(cargadas)} clientes${completo ? "" : " (carga detenida: faltan algunos; vuelve a buscar o afina los filtros)"}. Cada columna tiene su propio filtro; el Excel baja lo que ves.`;
       msg(cargadas ? "" : "No hay clientes con esos filtros.", true);
     } catch (err) { msg(err.message, false); }
-    finally { ocupado = false; el("co_buscar").disabled = false; el("co_detener").classList.add("hidden"); el("co_actualizar").disabled = false; el("co_xlsx").disabled = el("co_csv").disabled = !cargadas; }
+    finally {
+      ocupado = false; el("co_buscar").disabled = false; el("co_detener").classList.add("hidden"); el("co_actualizar").disabled = false; el("co_xlsx").disabled = el("co_csv").disabled = !cargadas;
+      if (pendienteBuscar) { pendienteBuscar = false; buscar(); }
+    }
   }
 
   function exportar(tipo) {
     if (!grid) return;
     const datos = grid.getData("active").map((c) => { const o = {}; COLS.forEach(([k, t]) => { o[t] = c[k] ?? ""; }); return o; });
     if (tipo === "csv") { exportarCSVGenerico(datos, `clientes_por_olt_${hoy()}.csv`); return; }
-    const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(datos), "Clientes por OLT"); XLSX.writeFile(wb, `clientes_por_olt_${hoy()}.xlsx`);
+    cliExportarExcel(datos, "Clientes por OLT", `clientes_por_olt_${hoy()}.xlsx`);
   }
 
   async function actualizar() {
@@ -978,10 +1256,17 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     finally { ocupado = false; el("co_actualizar").disabled = false; el("co_buscar").disabled = false; }
   }
 
+  let debCoTicket = null;
+  el("co_ticket").addEventListener("change", () => {
+    clearTimeout(debCoTicket);
+    debCoTicket = setTimeout(() => buscar(), 180);
+  });
+
   el("co_buscar").addEventListener("click", buscar);
   el("co_detener").addEventListener("click", () => { parar = true; });
   el("co_xlsx").addEventListener("click", () => exportar("xlsx"));
   el("co_csv").addEventListener("click", () => exportar("csv"));
   el("co_actualizar").addEventListener("click", actualizar);
+  window.coRefrescarOpciones = () => { opciones = null; return cargarOpciones(true); };
   window.coAbrir = () => cargarOpciones();
 })();

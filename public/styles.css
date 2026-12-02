@@ -1051,3 +1051,19 @@ input, select, textarea, .multi-cat summary, .multi-cat .multi-lista { font-fami
 .db-toggle-vista:hover, .db-toggle-vista:focus-visible { opacity: .9; background: rgba(74, 18, 89, .1); }
 #tab-pizarra.db-compacto .db-estado-row,
 #tab-pizarra.db-compacto .db-filtros-grid { display: none; }
+/* Modal de asociación de ticket al subir SmartOLT */
+.modal-box.smo-tkt-modal { max-width: 560px; width: 94%; text-align: left; }
+.modal-box.smo-tkt-modal h3 { color: var(--purple-dark); margin: 0 0 6px; }
+.smo-tkt-paso { display: inline-block; background: var(--purple-light); color: var(--purple-dark); border-radius: 12px; padding: 2px 10px; font-size: 12px; font-weight: 700; margin-bottom: 8px; }
+.smo-tkt-archivo { font-size: 12px; color: var(--muted); margin-bottom: 10px; word-break: break-all; }
+.smo-tkt-resumen { background: #faf7fc; border: 1px solid var(--border); border-left: 4px solid var(--purple); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; max-height: 220px; overflow-y: auto; font-size: 13px; }
+.smo-tkt-olt { font-weight: 700; color: var(--purple-dark); margin-bottom: 4px; }
+.smo-tkt-tarjetas { margin: 4px 0 8px; padding-left: 18px; }
+.smo-tkt-tarjetas:last-child { margin-bottom: 0; }
+.smo-tkt-pregunta { font-weight: 600; color: var(--text); margin: 0 0 8px; font-size: 14px; }
+.smo-tkt-modal .modal-botones { justify-content: flex-end; gap: 10px; margin-top: 14px; }
+.smo-tkt-modal .modal-botones .btn-primary { margin-top: 0; }
+.smo-tkt-modal .modal-botones button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* Fuente monoespaciada para Serial ONU */
+.col-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: .02em; }

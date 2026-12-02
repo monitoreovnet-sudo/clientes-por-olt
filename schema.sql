@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS auditorias (
   fecha_auditoria_local TEXT NOT NULL,   -- hora de Caracas, confirmada por el usuario al subir
   usuario TEXT,
   fecha_subida TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   -- UTC
-  total_onus INTEGER NOT NULL DEFAULT 0
+  total_onus INTEGER NOT NULL DEFAULT 0,
+  ticket TEXT
 );
 
 CREATE TABLE IF NOT EXISTS auditoria_onus (
@@ -90,8 +91,12 @@ CREATE TABLE IF NOT EXISTS auditoria_onus (
   cli_cedula TEXT,
   cli_sector TEXT,
   cli_estado_contrato TEXT,
-  cli_sucursal TEXT
-, cli_tel_casa TEXT, cli_tel_oficina TEXT, cli_ident_externo TEXT);
+  cli_sucursal TEXT,
+  cli_tel_casa TEXT,
+  cli_tel_oficina TEXT,
+  cli_ident_externo TEXT,
+  ticket TEXT
+);
 
 CREATE TABLE IF NOT EXISTS olt_equivalencias (
   prefijo_alterno TEXT PRIMARY KEY,
@@ -118,8 +123,12 @@ CREATE TABLE IF NOT EXISTS clientes_olt (
   municipio TEXT,
   parroquia TEXT,
   estado_contrato TEXT,
-  sucursal TEXT
-, cedula TEXT, estado_geo TEXT, ubicacion TEXT);
+  sucursal TEXT,
+  cedula TEXT,
+  estado_geo TEXT,
+  ubicacion TEXT,
+  ticket TEXT
+);
 
 CREATE TABLE IF NOT EXISTS olt_conteo (
   olt TEXT PRIMARY KEY,
@@ -181,6 +190,8 @@ CREATE INDEX IF NOT EXISTS idx_ao_aud    ON auditoria_onus(auditoria_id);
 CREATE INDEX IF NOT EXISTS idx_ao_puerto ON auditoria_onus(olt_nombre, tarjeta, puerto);
 CREATE INDEX IF NOT EXISTS idx_ao_cuenta ON auditoria_onus(cuenta);
 CREATE INDEX IF NOT EXISTS idx_colt_olt ON clientes_olt (olt, tarjeta, puerto);
+CREATE INDEX IF NOT EXISTS idx_colt_ticket ON clientes_olt (ticket);
+CREATE INDEX IF NOT EXISTS idx_aud_ticket ON auditorias (ticket);
 
 -- oficinas: 98 filas
 INSERT OR IGNORE INTO oficinas (id, codigo, nombre, estado, localidad, activo, tipo) VALUES (1, 'ACC', 'ACC - ACACIAS', 'ZULIA', 'PUERTOS DE ALTAGRACIA', 1, 'oficina');

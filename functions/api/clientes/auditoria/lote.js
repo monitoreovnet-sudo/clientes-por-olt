@@ -4,6 +4,7 @@ import { claves, buscarClientes, cruzarUna, clasificar, normFechaCambio, basesDe
 import { contextoSucursales } from "../../../_lib/sucursal.js";
 import { registrarUso, escrituras, lecturas, lecturasHoy, LECT_SUAVE, revisarCupo } from "../../../_lib/uso-d1.js";
 import { registrarMapa } from "../../../_lib/mapa-clientes.js";
+import { asegurarColumnaTicket } from "../../../_lib/schema-ticket.js";
 
 const MAX_LOTE = 100;
 const t = (v, n = 200) => { const s = String(v ?? "").trim(); return s ? s.slice(0, n) : null; };
@@ -12,13 +13,14 @@ const ent = (v) => { const m = /^\s*(\d+)\s*$/.exec(String(v ?? "")); return m ?
 export const SQL_INSERT_ONU =
   `INSERT INTO auditoria_onus (auditoria_id, carga_id, base_desactualizada, sn, sn_norm, olt_nombre, tarjeta, puerto, onu_num, name_smartolt,
      contact, status, last_status_change, zona, direccion_smartolt, clasificacion, cuenta, metodo_cruce,
-     cli_nombre, cli_telefono, cli_cedula, cli_sector, cli_estado_contrato, cli_sucursal, cli_tel_casa, cli_tel_oficina, cli_ident_externo)
-   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
+     cli_nombre, cli_telefono, cli_cedula, cli_sector, cli_estado_contrato, cli_sucursal, cli_tel_casa, cli_tel_oficina, cli_ident_externo, ticket)
+   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`;
 
 // POST /api/clientes/auditoria/lote   Body: { auditoria_id, onus: [ {sn,name,olt,board,port,onu,zone,address,status,lsc,contact} ] }
 export async function onRequestPost({ request, env }) {
   const no = await requireRole(env.DB, request, ROLES_CLIENTES);
   if (no) return no;
+  await asegurarColumnaTicket(env.DB);
   const b = await request.json();
   const onus = Array.isArray(b.onus) ? b.onus : [];
   if (!onus.length) return badRequest("El lote viene vacío.");
@@ -81,6 +83,7 @@ export async function onRequestPost({ request, env }) {
     };
   });
 
+  const ticket = aud.ticket || null;
   const stmts = onus.map((o, i) => {
     const { c, metodo, desact } = cruces[i];
     return env.DB.prepare(SQL_INSERT_ONU).bind(
@@ -89,14 +92,15 @@ export async function onRequestPost({ request, env }) {
       t(o.contact, 80), t(o.status, 30), normFechaCambio(o.lsc), t(o.zone, 150), t(o.address, 300), clasificar(o.status),
       c ? c.cuenta : null, metodo,
       c ? c.nombre : null, c ? (c.telefono_casa || c.telefono_oficina || null) : null, c ? c.cedula_norm : null, c ? c.sector : null,
-      c ? c.estado_contrato : null, c ? c.sucursal : null, c ? c.telefono_casa || null : null, c ? c.telefono_oficina || null : null, c ? c.cedula || null : null);
+      c ? c.estado_contrato : null, c ? c.sucursal : null, c ? c.telefono_casa || null : null, c ? c.telefono_oficina || null : null, c ? c.cedula || null : null,
+      ticket);
   });
   const esc1 = escrituras(await env.DB.batch(stmts));
   const mp = await registrarMapa(env.DB, onus.map((o, i) => ({
     sn_norm: normSerial(o.sn) || null, cliente: cruces[i].c, olt: (t(o.olt, 80) || aud.olt_nombre).toUpperCase(), tarjeta: ent(o.board), puerto: ent(o.port),
-    onu_num: t(o.onu, 20), status: t(o.status, 30), visto: aud.fecha_auditoria_local,
+    onu_num: t(o.onu, 20), status: t(o.status, 30), visto: aud.fecha_auditoria_local, ticket,
     ubicacion: [t(o.zone, 100), t(o.address, 200)].filter(Boolean).join(" — ") || null })));
-  await registrarUso(env.DB, "auditoria", esc1);
+    await registrarUso(env.DB, "auditoria", esc1);
   await registrarUso(env.DB, "lect_auditoria", leidasTotal);
   await registrarUso(env.DB, "mapa", mp.escrituras);
   return json({ guardadas: stmts.length, solo_serial: !!mapas.sin_barrido, lecturas: leidasTotal });
