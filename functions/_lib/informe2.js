@@ -81,7 +81,7 @@ export async function nivelClientes(db, canonOlts, tickets = []) {
   const ft = filtroTicketSQL(tickets);
 
   const mapa = await db.prepare(
-    `SELECT clave, sn_norm, ticket, sucursal, cuenta, olt, tarjeta, puerto, visto, nombre, telefono_casa, telefono_oficina, correo, sector, direccion, municipio, parroquia, estado_contrato
+    `SELECT clave, sn_norm, ticket, sucursal, cuenta, olt, tarjeta, puerto, estado_onu, visto, nombre, telefono_casa, telefono_oficina, correo, sector, direccion, municipio, parroquia, estado_contrato
        FROM clientes_olt WHERE olt IN (${ph})${ft.sql ? " AND " + ft.sql : ""}`).bind(...lista, ...ft.params).all();
 
   const clientes = new Map();
@@ -89,7 +89,7 @@ export async function nivelClientes(db, canonOlts, tickets = []) {
     const k = r.sn_norm || r.cuenta;
     clientes.set(k, {
       k, sn: r.sn_norm || "", ticket: r.ticket ? String(r.ticket) : "", sucursal: r.sucursal || "", cuenta: String(r.cuenta ?? ""),
-      olt: r.olt, tarjeta: r.tarjeta, puerto: r.puerto, fecha: r.visto || "",
+      olt: r.olt, tarjeta: r.tarjeta, puerto: r.puerto, estado_onu: r.estado_onu || "", fecha: r.visto || "",
       nombre: r.nombre, tel_casa: r.telefono_casa || "", tel_oficina: r.telefono_oficina || "", correo: r.correo || "", estado: "", ciudad: r.municipio || "", localidad: r.parroquia || "",
       sector: r.sector || "", direccion: r.direccion || "", estado_contrato: r.estado_contrato || "",
     });
@@ -111,16 +111,30 @@ export async function nivelClientes(db, canonOlts, tickets = []) {
   if (lecturas.length) (await db.batch(lecturas.map((x) => x[1]))).forEach((r, i) => r.results.forEach((g) => porCuentaT.set(lecturas[i][0] + "|" + g.cuenta, g)));
   if (lecV.length) { try { (await db.batch(lecV)).forEach((r) => r.results.forEach((g) => grafana.set(g.clave, g))); } catch (e) {} }
 
+  const fechasGrafana = new Map();
+  const normSuc = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/\s+/g, " ").trim();
+  try {
+    const bs = (await db.prepare("SELECT sucursal, fecha_base FROM cargas_base WHERE estado = 'vigente'").all()).results;
+    for (const b of bs) {
+      if (b.sucursal && b.fecha_base) {
+        fechasGrafana.set(b.sucursal, b.fecha_base);
+        fechasGrafana.set(normSuc(b.sucursal), b.fecha_base);
+      }
+    }
+  } catch (e) {}
+
   const salida = [];
   for (const c of clientes.values()) {
     const tb = tablas.get(c.sucursal);
     const g = (tb && porCuentaT.get(tb + "|" + c.cuenta)) || grafana.get(c.sn);
     if (g) Object.assign(c, {
       cuenta: g.cuenta ? String(g.cuenta) : c.cuenta,
+      sucursal: g.sucursal || c.sucursal,
       nombre: g.nombre || c.nombre, tel_casa: g.telefono_casa || c.tel_casa, tel_oficina: g.telefono_oficina || c.tel_oficina, correo: g.correo || c.correo,
       estado: g.estado_geo || c.estado, ciudad: g.municipio || c.ciudad, localidad: g.parroquia || c.localidad, sector: g.sector || c.sector,
       direccion: g.direccion || c.direccion, estado_contrato: g.estado_contrato || c.estado_contrato,
     });
+    const fechaGrafana = fechasGrafana.get(c.sucursal) || fechasGrafana.get(normSuc(c.sucursal)) || "";
     const i = infoOlt(c.olt, cat);
     salida.push({
       ticket: c.ticket ? c.ticket : "-",
@@ -129,6 +143,9 @@ export async function nivelClientes(db, canonOlts, tickets = []) {
       sn: c.sn || "",
       telefono_casa: c.tel_casa, telefono_oficina: c.tel_oficina, correo: c.correo, estado: c.estado, ciudad: c.ciudad, localidad: c.localidad,
       sector: c.sector, direccion: c.direccion, oficina: i.oficina || "", olt: i.codigo, tarjeta: c.tarjeta, puerto: c.puerto, estado_contrato: c.estado_contrato,
+      estado_onu: c.estado_onu || "",
+      fecha_grafana: fechaGrafana,
+      fecha_smartolt: c.fecha || "",
       ultima_actualizacion: c.fecha || "",
     });
   }

@@ -987,6 +987,7 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     ["telefono_casa", "Teléfono"], ["telefono_oficina", "Teléfono oficina"], ["correo", "Correo"],
     ["estado", "Estado"], ["ciudad", "Ciudad"], ["localidad", "Localidad"], ["sector", "Sector"], ["edificio", "Edificio"], ["oficina", "Oficina"],
     ["olt", "OLT"], ["tarjeta", "Tarjeta"], ["puerto", "Puerto"], ["estado_contrato", "Estado del contrato"],
+    ["estado_onu", "Estado Smart OLT"], ["fecha_grafana", "Fecha Grafana"], ["fecha_smartolt", "Fecha Smart OLT"],
   ];
   let grid = null, filas = [], nombreArchivo = "clientes";
   let estadoVista = { nivel: "oficinas", ofId: null, ofNombre: null, olt: null };
@@ -1065,11 +1066,18 @@ if (typeof document !== "undefined" && document.getElementById("cli_aud_archivo"
     } catch (err) { msg(err.message, false); }
   }
 
+  const fmtFechaIg = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(iso || "");
+    return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}:${m[5]}` : (iso || "");
+  };
   const normalizarFila = (c) => ({
     ...c,
     ticket: c.ticket && c.ticket !== "-" ? String(c.ticket) : "-",
     cuenta: String(c.cuenta ?? ""),
     sn: String(c.sn ?? ""),
+    estado_onu: c.estado_onu || "",
+    fecha_grafana: fmtFechaIg(c.fecha_grafana),
+    fecha_smartolt: fmtFechaIg(c.fecha_smartolt || c.ultima_actualizacion),
     edificio: edificio(c),
   });
   function exportar(lista, nombre, tipo) {
