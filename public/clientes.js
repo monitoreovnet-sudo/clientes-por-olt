@@ -150,14 +150,35 @@ const SM_OBLIGATORIAS = ["sn", "olt", "board", "port", "status"];
 // SmartOLT_oltid_58_board_6_port_11_status_los_onus_list_2026-10-19_22_01_26.470019.csv
 // La hora del nombre viene en UTC: se convierte a hora de Caracas (UTC-4, sin horario de verano).
 function cliParsearNombreSmartolt(nombre) {
-  const m = /SmartOLT_oltid_(\d+)(?:_board_([\d,]+))?(?:_port_([\d,]+))?(?:_status_([A-Za-z_ ]+?))?_onus_list_(\d{4})-(\d{2})-(\d{2})[_ T](\d{2})[_:](\d{2})[_:](\d{2})/i.exec(String(nombre || ""));
+  const m = /SmartOLT_oltid_(\d+)(.*?)_onus_list_(\d{4})-(\d{2})-(\d{2})[_ T](\d{2})[_:](\d{2})[_:](\d{2})/i.exec(String(nombre || ""));
   if (!m) return null;
-  const utc = Date.UTC(+m[5], +m[6] - 1, +m[7], +m[8], +m[9], +m[10]);
+  const extra = m[2] || "";
+  const b = /(?:^|_)board_([\d,]+)/i.exec(extra);
+  const p = /(?:^|_)port_([\d,]+)/i.exec(extra);
+  const st = /(?:^|_)status_([A-Za-z_ ]+?)(?=_(?:board|port|signal|zone|odb|type|speed|vlan|onu)|$)/i.exec(extra);
+  const sig = /(?:^|_)signal_([A-Za-z_ ]+?)(?=_(?:board|port|status|zone|odb|type|speed|vlan|onu)|$)/i.exec(extra);
+  const utc = Date.UTC(+m[3], +m[4] - 1, +m[5], +m[6], +m[7], +m[8]);
   const f = (ms) => new Date(ms).toISOString().slice(0, 19);
   // Con varias tarjetas o puertos (board_3,13_port_6,7,8) no hay un único número: se guarda vacío y el texto completo para mostrarlo
   const uno = (t) => (t && /^\d+$/.test(t) ? +t : null);
-  return { oltid: m[1], tarjeta: uno(m[2]), puerto: uno(m[3]), tarjetaTxt: m[2] || null, puertoTxt: m[3] || null, estado: m[4] ? m[4].replace(/_/g, " ").toLowerCase() : null,
-    utc: f(utc), local: f(utc - 4 * 3600 * 1000) };
+  const tarTxt = b ? b[1] : null, pueTxt = p ? p[1] : null;
+  const filtros = [];
+  if (st) filtros.push(st[1].replace(/_/g, " ").toLowerCase());
+  if (sig) filtros.push("signal " + sig[1].replace(/_/g, " ").toLowerCase());
+  if (!filtros.length && extra) {
+    const limpio = extra.replace(/(?:^|_)board_[\d,]+/gi, "").replace(/(?:^|_)port_[\d,]+/gi, "").replace(/^_+|_+$/g, "");
+    if (limpio) filtros.push(limpio.replace(/_/g, " ").toLowerCase());
+  }
+  return {
+    oltid: m[1],
+    tarjeta: uno(tarTxt),
+    puerto: uno(pueTxt),
+    tarjetaTxt: tarTxt,
+    puertoTxt: pueTxt,
+    estado: filtros.length ? filtros.join(", ").slice(0, 30) : null,
+    utc: f(utc),
+    local: f(utc - 4 * 3600 * 1000),
+  };
 }
 
 function cliParsearAuditoria(texto) {
